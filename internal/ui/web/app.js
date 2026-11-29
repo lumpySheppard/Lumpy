@@ -85,6 +85,7 @@ const ICON = {
   gauge: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 12l4-4"/></svg>',
   pie: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 3a9 9 0 1 0 9.95 10H11z"/><path d="M13 2v9h9a9 9 0 0 0-9-9z" opacity=".55"/></svg>',
   shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>',
+  unpack: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5 12 5l9 4.5-9 4.5z"/><path d="M3 9.5V17l9 4.5 9-4.5V9.5"/><path d="M12 14v7.5"/></svg>',
   tag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="8.5" r="1.3" fill="currentColor"/></svg>',
   folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6z"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>',
@@ -3733,7 +3734,7 @@ async function renderSpace1() {
               <span class="sp-name" title="${esc(c.name)}">${c.rest ? `${c.rest.toLocaleString()} smaller items` : (SP.editing === rel ? `<span class="sp-edit"><input class="path-input" data-sp-newname="${esc(rel)}" value="${esc(c.name)}"><button class="btn small primary" data-sp-save="${esc(rel)}">Save</button><button class="btn small" data-sp-cancel>Cancel</button></span>` : tagDots(SP.tags && SP.tags[c.name]) + esc(c.name))}${c.error ? ` <span class="badge warn" title="${esc(c.error)}">${ICON.warn}</span>` : ""}${d.copies && d.copies[c.name] ? ` <span class="badge ok" title="A file of this name and size is on ${d.copies[c.name]} logged drive${d.copies[c.name] === 1 ? "" : "s"}; check one before letting this go">${ICON.check}on ${d.copies[c.name]} drive${d.copies[c.name] === 1 ? "" : "s"}</span>` : ""}${d.verdicts && d.verdicts[c.name] ? ` <span class="vd ${d.verdicts[c.name].level}" title="${esc(d.verdicts[c.name].why)}">${VD_LABEL[d.verdicts[c.name].level]}</span>` : ""}</span>
               <span class="sp-bar"><i style="width:${pct.toFixed(1)}%"></i></span>
               <span class="sp-size">${bytes(c.bytes)}</span>
-              <span class="sp-acts wide">${c.dir && !c.rest ? `<button class="icon-btn" data-sp-open="${esc(rel)}" title="Look inside">${ICON.right}</button>` : ""}${!c.dir && !c.rest && spPreviewable(c.name) ? `<button class="icon-btn" data-sp-peek="${esc(rel)}" title="Preview">${ICON.eye}</button>` : ""}${!c.rest ? `<button class="icon-btn" data-sp-tag="${esc(rel)}" title="Tag colour">${ICON.tag}</button><button class="icon-btn" data-sp-edit="${esc(rel)}" title="Rename">${ICON.edit}</button><button class="icon-btn" data-sp-move="${esc(rel)}" title="Move to another folder here">${ICON.folder}</button>` : ""}${native && !c.rest && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`; }).join("") || '<div class="hint">Empty.</div>'}</div>`}
+              <span class="sp-acts wide">${c.dir && !c.rest ? `<button class="icon-btn" data-sp-open="${esc(rel)}" title="Look inside">${ICON.right}</button>` : ""}${!c.dir && !c.rest && spPreviewable(c.name) ? `<button class="icon-btn" data-sp-peek="${esc(rel)}" title="Preview">${ICON.eye}</button>` : ""}${!c.dir && !c.rest && isArchive(c.name) ? `<button class="icon-btn" data-sp-unpack="${esc(rel)}" title="Unpack here">${ICON.unpack}</button>` : ""}${!c.rest ? `<button class="icon-btn" data-sp-tag="${esc(rel)}" title="Tag colour">${ICON.tag}</button><button class="icon-btn" data-sp-edit="${esc(rel)}" title="Rename">${ICON.edit}</button><button class="icon-btn" data-sp-move="${esc(rel)}" title="Move to another folder here">${ICON.folder}</button>` : ""}${native && !c.rest && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`; }).join("") || '<div class="hint">Empty.</div>'}</div>`}
           <p class="hint" style="margin-top:10px">Sizes are what files take on disk. Each folder keeps its ${60} biggest items apart and rolls the rest into "smaller items". ${spaceOnly ? "The rest of the iPad, other apps and the system, is out of any app's reach; Settings › General › iPad Storage shows it." : "The Mac's own disk also holds system files, snapshots and purgeable space that no app can measure; what Finder says is used can be more than this."}</p>`}
         </div></div>`}
   </div>`;
@@ -3753,6 +3754,7 @@ async function renderSpace1() {
   for (const b of document.querySelectorAll("[data-sp-go]")) b.onclick = () => { SP.at = b.dataset.spGo; spaceLoad(); };
   for (const b of document.querySelectorAll("[data-sp-open]")) b.onclick = () => { SP.at = b.dataset.spOpen; spaceLoad(); };
   for (const b of document.querySelectorAll("[data-sp-reveal]")) b.onclick = () => nativeCall("reveal", { path: SP.root.replace(/\/$/, "") + "/" + b.dataset.spReveal });
+  for (const b of document.querySelectorAll("[data-sp-unpack]")) b.onclick = (e) => { e.stopPropagation(); spaceUnpack(b.dataset.spUnpack); };
   for (const b of document.querySelectorAll("[data-sp-tag]")) b.onclick = (e) => { e.stopPropagation(); spaceTagMenu(b.dataset.spTag, SP.tags && SP.tags[b.dataset.spTag.split("/").pop()], b); };
   for (const b of document.querySelectorAll("[data-sp-edit]")) b.onclick = () => { SP.editing = b.dataset.spEdit; renderSpace().then(() => { const i = document.querySelector("[data-sp-newname]"); if (i) { i.focus(); const dot = i.value.lastIndexOf("."); i.setSelectionRange(0, dot > 0 ? dot : i.value.length); } }); };
   for (const b of document.querySelectorAll("[data-sp-cancel]")) b.onclick = () => { SP.editing = null; renderSpace(); };
@@ -3824,7 +3826,7 @@ function spaceTilesHTML(d) {
       <div class="sp-pic">${pic}</div>
       <label class="sp-tile-foot"><input type="checkbox" class="pick" data-sp-pick="${esc(rel)}" ${SP.sel.has(rel) ? "checked" : ""}><span class="sp-tile-name">${tagDots(SP.tags && SP.tags[c.name])}${esc(c.name)}</span><span class="sp-size">${bytes(c.bytes)}</span></label>
       ${vd && vd.level !== "check" ? `<span class="vd ${vd.level}" title="${esc(vd.why)}">${VD_LABEL[vd.level]}</span>` : ""}
-      <span class="sp-acts">${c.dir ? `<button class="icon-btn" data-sp-open="${esc(rel)}" title="Look inside">${ICON.right}</button>` : ""}<button class="icon-btn" data-sp-tag="${esc(rel)}" title="Tag colour">${ICON.tag}</button><button class="icon-btn" data-sp-edit="${esc(rel)}" title="Rename">${ICON.edit}</button><button class="icon-btn" data-sp-move="${esc(rel)}" title="Move to another folder here">${ICON.folder}</button>${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`;
+      <span class="sp-acts">${c.dir ? `<button class="icon-btn" data-sp-open="${esc(rel)}" title="Look inside">${ICON.right}</button>` : ""}${!c.dir && isArchive(c.name) ? `<button class="icon-btn" data-sp-unpack="${esc(rel)}" title="Unpack here">${ICON.unpack}</button>` : ""}<button class="icon-btn" data-sp-tag="${esc(rel)}" title="Tag colour">${ICON.tag}</button><button class="icon-btn" data-sp-edit="${esc(rel)}" title="Rename">${ICON.edit}</button><button class="icon-btn" data-sp-move="${esc(rel)}" title="Move to another folder here">${ICON.folder}</button>${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`;
   }).join("")}</div>${rest ? `<div class="hint" style="margin-top:8px">${rest.rest.toLocaleString()} smaller items · ${bytes(rest.bytes)}</div>` : ""}`;
 }
 function spPreviewable(name) { const e = (name.split(".").pop() || "").toLowerCase(), k = SP_KIND[e]; return k === "image" || k === "video" || e === "pdf"; }
@@ -3970,7 +3972,7 @@ function spaceMoveHTML() {
   const pickedBytes = picked.reduce((t, f) => t + f.size, 0);
   const all = Object.values(m.counts).reduce((t, n) => t + n, 0);
   const dir = (rel) => rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
-  const rows = m.files.map((f) => `<div class="sp-row mv-file ${SP.sel.has(f.rel) ? "picked" : ""}" data-sp-row="${esc(f.rel)}"><input type="checkbox" class="pick" data-sp-pick="${esc(f.rel)}" ${SP.sel.has(f.rel) ? "checked" : ""}><span class="sp-name" title="${esc(f.rel)}">${tagDots(f.tags)}${esc(f.rel.split("/").pop())}<small class="hint mono"> <button class="linkish" data-mv-go="${esc(dir(f.rel))}" title="See it in Folders">${esc(dir(f.rel) || "top of the place")}</button></small></span><span class="hint" style="white-space:nowrap">${when2(f.mtime)}</span><span class="sp-size">${bytes(f.size)}</span><span class="sp-acts">${!spPreviewable(f.rel) ? "" : `<button class="icon-btn" data-sp-peek="${esc(f.rel)}" title="Preview">${ICON.eye}</button>`}${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(f.rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`).join("");
+  const rows = m.files.map((f) => `<div class="sp-row mv-file ${SP.sel.has(f.rel) ? "picked" : ""}" data-sp-row="${esc(f.rel)}"><input type="checkbox" class="pick" data-sp-pick="${esc(f.rel)}" ${SP.sel.has(f.rel) ? "checked" : ""}><span class="sp-name" title="${esc(f.rel)}">${tagDots(f.tags)}${esc(f.rel.split("/").pop())}<small class="hint mono"> <button class="linkish" data-mv-go="${esc(dir(f.rel))}" title="See it in Folders">${esc(dir(f.rel) || "top of the place")}</button></small></span><span class="hint" style="white-space:nowrap">${when2(f.mtime)}</span><span class="sp-size">${bytes(f.size)}</span><span class="sp-acts">${isArchive(f.rel) ? `<button class="icon-btn" data-sp-unpack="${esc(f.rel)}" title="Unpack beside it">${ICON.unpack}</button>` : ""}${!spPreviewable(f.rel) ? "" : `<button class="icon-btn" data-sp-peek="${esc(f.rel)}" title="Preview">${ICON.eye}</button>`}${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(f.rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`).join("");
   const tree = (n, depth) => (n.children || []).map((c) => {
     const open = m.open.has(c.rel), kids = (c.children || []).length;
     return `<div class="mv-row" style="padding-left:${6 + depth * 18}px" data-mv-row="${esc(c.rel)}">
@@ -3985,10 +3987,10 @@ function spaceMoveHTML() {
       <div class="chips mv-kinds">${MV_KINDS.map(([k, l]) => `<button class="chip ${m.kind === k ? "on" : ""}" data-mv-kind="${k}">${l}<small>${(k === "all" ? all : m.counts[k] || 0).toLocaleString()}</small></button>`).join("")}</div>
       <div class="mv-tools"><label class="search"><input class="path-input" id="mv-q" value="${esc(m.q)}" placeholder="Filter by name"></label><span class="hint">${m.files.length.toLocaleString()}${m.more ? "+" : ""} files · ${bytes(m.total)}</span><span class="right"><div class="seg sp-mode" title="Show the files as thumbnails"><button data-mvm="list" class="${m.thumbs ? "" : "on"}">List</button><button data-mvm="thumbs" class="${m.thumbs ? "on" : ""}">Thumbnails</button></div><button class="btn small" id="mv-all" ${m.files.length ? "" : "disabled"}>Pick all</button><button class="btn small" id="mv-none" ${SP.sel.size ? "" : "disabled"}>None</button></span></div>
       ${m.thumbs && m.files.length ? `<div class="mv-filelist"><div class="sp-tiles">${m.files.map((f) => `<div class="sp-tile ${SP.sel.has(f.rel) ? "picked" : ""}" data-sp-row="${esc(f.rel)}" title="${esc(f.rel)}">
-        <div class="sp-pic" ${spPreviewable(f.rel) ? `data-sp-peek="${esc(f.rel)}"` : ""}>${spPreviewable(f.rel) ? spPicHTML(f.rel, 320) : `<span class="sp-glyph">${ICON.file}</span>`}</div>
+        <div class="sp-pic" ${spPreviewable(f.rel) ? `data-sp-peek="${esc(f.rel)}"` : ""}>${spPreviewable(f.rel) ? spPicHTML(f.rel, 320) : `<span class="sp-glyph">${isArchive(f.rel) ? ICON.unpack : ICON.file}</span>`}</div>
         <label class="sp-tile-foot"><input type="checkbox" class="pick" data-sp-pick="${esc(f.rel)}" ${SP.sel.has(f.rel) ? "checked" : ""}><span class="sp-tile-name">${tagDots(f.tags)}${esc(f.rel.split("/").pop())}</span><span class="sp-size">${bytes(f.size)}</span></label>
         <small class="hint mono sp-tile-where"><button class="linkish" data-mv-go="${esc(dir(f.rel))}" title="See it in Folders">${esc(dir(f.rel) || "top")}</button></small>
-        <span class="sp-acts">${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(f.rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`).join("")}</div></div>` : `<div class="sp-list mv-filelist">${rows || `<div class="hint">No ${(MV_KINDS.find(([k]) => k === m.kind) || ["", "files"])[1].toLowerCase()} ${m.q ? "called that " : ""}in ${esc((SP.places.find((p) => p.path === SP.root) || {}).name || "this place")}.</div>`}</div>`}
+        <span class="sp-acts">${isArchive(f.rel) ? `<button class="icon-btn" data-sp-unpack="${esc(f.rel)}" title="Unpack beside it">${ICON.unpack}</button>` : ""}${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(f.rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`).join("")}</div></div>` : `<div class="sp-list mv-filelist">${rows || `<div class="hint">No ${(MV_KINDS.find(([k]) => k === m.kind) || ["", "files"])[1].toLowerCase()} ${m.q ? "called that " : ""}in ${esc((SP.places.find((p) => p.path === SP.root) || {}).name || "this place")}.</div>`}</div>`}
     </div>
     <div class="mv-dest">
       <div class="sp-head"><b>${SP.sel.size ? `${SP.sel.size} picked · ${bytes(pickedBytes)}` : "Where things go"}</b></div>
@@ -4164,6 +4166,47 @@ function spaceRecompress(pairs) {
       SP.mv.files = null; SP.data = null; spaceNegsLoad(); spaceLoad();
     } catch (e) { toast(e.message, true); $("#rc-go").disabled = false; }
   };
+}
+// Archives: zip, 7z, rar, tar and gzip, unpacked in place by Lumpy
+// itself, so the iPad, whose Files app opens only zips, can open what
+// a lab or a client sends. A look inside comes first.
+function isArchive(name) { return /\.(zip|7z|rar|tar|tgz|tbz2?|txz|gz|bz2|xz)$/i.test(name); }
+async function spaceUnpack(rel) {
+  const name = rel.split("/").pop();
+  const close = () => { $("#sheet").hidden = true; $("#scrim").hidden = true; };
+  let password = "", plan = null;
+  const load = async () => {
+    try { plan = await api(`/api/space/archive?path=${encodeURIComponent(SP.root)}&rel=${encodeURIComponent(rel)}&password=${encodeURIComponent(password)}`); }
+    catch (e) { plan = { error: e.message, entries: [] }; }
+    draw();
+  };
+  const draw = () => {
+    const top = (SP.places.find((p) => p.path === SP.root) || {}).name || "the place";
+    const into = plan && !plan.error ? (plan.into ? `${top}/${plan.into}` : top) : "";
+    openSheet(`<div class="sheet-head"><div><h2>Unpack ${esc(name)}</h2><div class="sub">${!plan ? "Looking inside…" : plan.error ? esc(plan.error) : `${plan.files.toLocaleString()} file${plan.files === 1 ? "" : "s"}${plan.folders ? ` in ${plan.folders} folder${plan.folders === 1 ? "" : "s"}` : ""} · ${plan.unknown ? "size unknown until unpacked" : bytes(plan.bytes)} · into <b>${esc(into)}</b>`}</div></div><div class="actions"><button class="icon-btn" id="up-close">${ICON.x}</button></div></div>
+      <div class="sheet-body">
+        ${plan && plan.password ? `<div class="form-row"><label>Password</label><input class="path-input" id="up-pw" type="password" value="${esc(password)}" autocomplete="off"><button class="btn small" id="up-pw-go">Look inside</button></div>` : ""}
+        ${plan && !plan.error ? `<div class="sp-list up-list">${plan.entries.filter((e) => !e.dir).slice(0, 60).map((e) => `<div class="sp-row"><span>${isArchive(e.name) ? ICON.unpack : spPreviewable(e.name) ? ICON.image || ICON.file : ICON.file}</span><span class="sp-name mono" title="${esc(e.name)}">${esc(e.name)}</span><span></span><span class="sp-size">${e.size < 0 ? "" : bytes(e.size)}</span><span></span></div>`).join("")}${plan.files > 60 ? `<p class="hint">… and ${(plan.files - 60).toLocaleString()} more</p>` : ""}</div>
+        <label class="check-row" style="margin-top:10px"><input type="checkbox" id="up-trash"> Then ${spaceOnly ? "delete the archive" : "move the archive to the Trash"}, since everything is out of it</label>
+        <p class="hint">${plan.into ? "A new folder named after the archive, since its files sit loose at the top." : "The archive carries one folder, so that folder lands beside it as it is."} Hidden Finder leftovers (__MACOSX, .DS_Store) stay out. Each file keeps its date.</p>` : plan && plan.error && !plan.password ? `<p class="hint">Lumpy unpacks zip, 7z, rar, tar (plain, .gz, .bz2, .xz) and lone .gz files.</p>` : !plan ? loadingGlyph("") : ""}
+      </div>
+      <div class="sheet-foot"><button class="btn" id="up-cancel">Cancel</button><button class="btn primary" id="up-go" ${plan && !plan.error ? "" : "disabled"}>${ICON.unpack}Unpack</button></div>`, true);
+    $("#up-close").onclick = $("#up-cancel").onclick = close;
+    if ($("#up-pw")) { const go = () => { password = $("#up-pw").value; plan = null; draw(); load(); }; $("#up-pw-go").onclick = go; $("#up-pw").onkeydown = (e) => { if (e.key === "Enter") go(); }; $("#up-pw").focus(); }
+    $("#up-go").onclick = async () => {
+      $("#up-go").disabled = true;
+      try {
+        const r = await api("/api/space/unarchive", { method: "POST", body: { path: SP.root, rel, password, trash: $("#up-trash").checked } });
+        close(); toast(`Unpacking ${name} · see Activity`); loadJobs();
+        const j = await waitForJob(r.job);
+        if (j.state === "ok") toast(`${name} unpacked into ${r.into || top}`); else toast(j.error || `${name} did not unpack`, true);
+        SP.mv.files = null; SP.ng.data = null; SP.tags = null; SP.data = null; SP.busy = true; renderSpace();
+        for (let i = 0; i < 600; i++) { await new Promise((r) => setTimeout(r, 500)); try { SP.places = await api("/api/space/places"); } catch {} const pl = (SP.places || []).find((p) => p.path === SP.root); if (!pl || !pl.busy) break; }
+        SP.busy = false; spaceLoad();
+      } catch (e) { toast(e.message, true); $("#up-go").disabled = false; }
+    };
+  };
+  draw(); load();
 }
 async function spaceDupesLoad() {
   try { SP.dupes = await api("/api/space/dupes?path=" + encodeURIComponent(SP.root)); } catch (e) { SP.dupes = { ready: false }; }

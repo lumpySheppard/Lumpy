@@ -308,6 +308,8 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/space/files", s.spaceFiles)
 	api("GET /api/space/folders", s.spaceFolders)
 	api("GET /api/space/photos", s.spacePhotos)
+	api("GET /api/space/archive", s.spaceArchive)
+	api("POST /api/space/unarchive", s.spaceUnarchive)
 	api("POST /api/space/photos/rename", s.spacePhotoRename)
 	api("POST /api/space/photos/recompress", s.spacePhotoRecompress)
 	api("GET /api/space", s.spaceTree)

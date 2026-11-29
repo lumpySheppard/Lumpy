@@ -347,7 +347,7 @@ var fileKinds = map[string]string{
 	"pdf": "pdf",
 	"doc": "document", "docx": "document", "xls": "document", "xlsx": "document", "key": "document", "pages": "document", "numbers": "document", "txt": "document", "rtf": "document", "md": "document", "csv": "document", "pptx": "document",
 	"prproj": "project", "drp": "project", "drb": "project", "fcpxml": "project", "aep": "project", "xml": "project", "edl": "project", "ale": "project", "otio": "project",
-	"zip": "archive", "dmg": "archive", "pkg": "archive", "iso": "archive", "tar": "archive", "gz": "archive", "7z": "archive", "rar": "archive",
+	"zip": "archive", "dmg": "archive", "pkg": "archive", "iso": "archive", "tar": "archive", "gz": "archive", "7z": "archive", "rar": "archive", "tgz": "archive", "bz2": "archive", "xz": "archive", "tbz": "archive", "txz": "archive",
 }
 
 // bundleExts are folders that are really one thing; a walk does not

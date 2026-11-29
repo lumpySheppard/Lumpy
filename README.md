@@ -768,6 +768,17 @@ quality and long side you choose, the original goes to the Trash,
 and one that would not get smaller is left alone. Underneath, the
 zips a lab sent whose files are already unpacked, ready to go.
 
+**Unpack** is on every archive in Folders and Move files: zip, 7z,
+rar, tar (plain, gzip, bzip2 or xz) and a lone .gz, all opened by
+Lumpy itself, so on the iPad, where the Files app opens only zips,
+what a lab or a client sends still opens. It looks inside first:
+how many files, how big, and where they would land, which is the
+archive's own folder when everything in it sits under one folder,
+else a new folder named after the archive beside it. A 7z or rar
+with a password asks for it. Finder leftovers (__MACOSX, .DS_Store)
+stay out, every file keeps its date, and a tick sends the archive
+to the Trash once everything is out. It runs as a job in Activity.
+
 Beside **Folders**, two more views of the same measurement.
 **Duplicates** finds the same file twice: every file of 1 MB or more
 is compared by length, the ones that share a length are read and

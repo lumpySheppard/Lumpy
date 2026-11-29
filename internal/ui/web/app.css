@@ -1378,3 +1378,4 @@ main.map-main { padding: 0; overflow: hidden; }
 .ng-text { display: flex; flex-direction: column; min-width: 0; } .ng-text b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ng-bar { margin-bottom: 10px; } .ng-bar .btn + .btn { margin-left: 6px; }
 .form-row { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; flex-wrap: wrap; } .form-row > label { font-size: 12.5px; color: var(--text-2); min-width: 60px; } .form-row .path-input { flex: 1; min-width: 200px; }
+.up-list { max-height: 40vh; overflow: auto; } .up-list .sp-row { grid-template-columns: 18px 1fr 0 76px 0; } .up-list .sp-row > span:first-child svg { width: 14px; height: 14px; color: var(--muted); }
