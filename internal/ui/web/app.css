@@ -1414,3 +1414,5 @@ main.map-main { padding: 0; overflow: hidden; }
 :root.space-only .sheet, :root.space-only .sheet.small { width: min(94vw, 1100px); max-height: 92vh; }
 :root.space-only .peek-box img, :root.space-only .peek-video { max-height: 78vh; }
 :root.space-only .sheet-head .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root.space-only .sp-seg { stroke-width: 1.6; }
+:root.space-only .sp-tile-where { font-family: inherit; font-size: 11.5px; } :root.space-only .sp-tile-where .linkish, :root.space-only .mv-file .linkish { text-decoration: none; }

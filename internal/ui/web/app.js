@@ -3731,7 +3731,7 @@ async function renderSpace1() {
               <span class="sp-size">${bytes(x.bytes)}</span>
               <span class="sp-acts"><button class="icon-btn" data-sp-open="${esc(x.rel)}" title="Look inside">${ICON.right}</button>${native ? `<button class="icon-btn" data-sp-reveal="${esc(x.rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`).join("")}</div>
             <p class="hint" style="margin:6px 0 2px">${spaceOnly ? "Safe to clear means the app makes it again. Close the app first." : "Safe to clear means the app makes it again. Quit the app first. The Trash itself can only be emptied from the Finder."}</p></details>` : ""}
-          ${SP.thumbs ? spaceTilesHTML(d) : `<div class="sp-list">${(d.node.children || []).map((c, i) => { const rel = SP.at ? SP.at + "/" + c.name : c.name; const pct = d.node.bytes ? (c.bytes / d.node.bytes) * 100 : 0; return `<div class="sp-row ${c.rest ? "rest" : ""} ${SP.hover === rel ? "hot" : ""}" data-sp-row="${esc(rel)}" style="--sc:${c.rest ? "var(--muted)" : spColor(i, 0)}">
+          ${SP.thumbs ? spaceTilesHTML(d) : `<div class="sp-list">${(d.node.children || []).map((c, i) => { const rel = SP.at ? SP.at + "/" + c.name : c.name; const pct = d.node.bytes ? (c.bytes / d.node.bytes) * 100 : 0; return `<div class="sp-row ${c.rest ? "rest" : ""} ${SP.hover === rel ? "hot" : ""}" data-sp-row="${esc(rel)}" style="--sc:${c.rest ? "var(--muted)" : spColor(spHue(d.node, i), 0)}">
               ${c.rest ? '<span class="pickcell"></span>' : `<input type="checkbox" class="pick" data-sp-pick="${esc(rel)}" ${SP.sel.has(rel) ? "checked" : ""}>`}
               <span class="sp-name" title="${esc(c.name)}">${c.rest ? `${c.rest.toLocaleString()} smaller items` : (SP.editing === rel ? `<span class="sp-edit"><input class="path-input" data-sp-newname="${esc(rel)}" value="${esc(c.name)}"><button class="btn small primary" data-sp-save="${esc(rel)}">Save</button><button class="btn small" data-sp-cancel>Cancel</button></span>` : tagDots(SP.tags && SP.tags[c.name]) + esc(c.name))}${c.error ? ` <span class="badge warn" title="${esc(c.error)}">${ICON.warn}</span>` : ""}${d.copies && d.copies[c.name] ? ` <span class="badge ok" title="A file of this name and size is on ${d.copies[c.name]} logged drive${d.copies[c.name] === 1 ? "" : "s"}; check one before letting this go">${ICON.check}on ${d.copies[c.name]} drive${d.copies[c.name] === 1 ? "" : "s"}</span>` : ""}${d.verdicts && d.verdicts[c.name] ? ` <span class="vd ${d.verdicts[c.name].level}" title="${esc(d.verdicts[c.name].why)}">${VD_LABEL[d.verdicts[c.name].level]}</span>` : ""}</span>
               <span class="sp-bar"><i style="width:${pct.toFixed(1)}%"></i></span>
@@ -4339,9 +4339,19 @@ function spHover(rel) {
 }
 // spColor gives each top-level slice a hue of its own, lighter the
 // deeper the ring, the way DaisyDisk does.
-function spColor(i, depth) {
-  const h = (i * 137.508) % 360;
-  return `hsl(${h.toFixed(0)} ${Math.max(35, 72 - depth * 8)}% ${Math.min(74, 50 + depth * 7)}%)`;
+// Colour runs round the rings as a sweep of hue, so neighbours shade
+// into one another and a folder's children keep its colour, a little
+// lighter each ring out.
+// spHue is a child's hue in the chart, from where it sits round the ring.
+function spHue(node, i) {
+  const kids = node.children || [], total = node.bytes || 1;
+  let a = 0;
+  for (let k = 0; k < i; k++) a += (kids[k].bytes / total) * 2 * Math.PI;
+  const mid = a + ((kids[i] ? kids[i].bytes : 0) / total) * Math.PI;
+  return 10 + (mid / (2 * Math.PI)) * 330;
+}
+function spColor(h, depth) {
+  return `hsl(${((h % 360) + 360) % 360} ${Math.max(38, 62 - depth * 6)}% ${Math.min(72, 54 + depth * 6)}%)`;
 }
 function sunburst(node) {
   // As many rings as this folder goes deep (up to four), so a flat
@@ -4364,7 +4374,7 @@ function sunburst(node) {
       const span = (c.bytes / total) * 2 * Math.PI * ((a1 - a0) / (2 * Math.PI)) / ((n.bytes || 1) / total);
       const b = a + span;
       if (span > 0.004) {
-        const t = depth === 0 ? i : top, crel = rel ? rel + "/" + c.name : c.name;
+        const t = depth === 0 ? 10 + (((a + b) / 2) / (2 * Math.PI)) * 330 : top + (i % 3 - 1) * 7, crel = rel ? rel + "/" + c.name : c.name;
         const pct = ((c.bytes / total) * 100);
         segs.push(`<path class="sp-seg ${c.rest ? "rest" : ""}" d="${arc(R0 + depth * RING, R0 + (depth + 1) * RING - 1.5, a - Math.PI / 2, b - Math.PI / 2)}" fill="${c.rest ? "var(--line-2)" : spColor(t, depth)}" data-sp-seg="${esc(crel)}" data-sp-name="${esc(c.rest ? c.rest.toLocaleString() + " smaller items" : c.name)}" data-sp-size="${bytes(c.bytes)}" data-sp-pct="${pct < 1 ? pct.toFixed(1) : pct.toFixed(0)}" data-sp-dir="${c.dir && !c.rest ? 1 : 0}"/>`);
         if (c.dir) walk(c, depth + 1, a, b, crel, t);
