@@ -5,6 +5,7 @@
 // the page is the same one the Mac app shows, in Space-only mode.
 
 import SwiftUI
+import QuickLook
 import QuickLookThumbnailing
 import UniformTypeIdentifiers
 import WebKit
@@ -53,7 +54,7 @@ final class Engine: ObservableObject {
             UserDefaults.standard.set(all, forKey: "places")
         }
         var err: NSError?
-        MobileAddPlace(folder.lastPathComponent, folder.path, &err)
+        MobileAddPlace(Engine.displayName(of: folder), folder.path, &err)
         return err == nil ? folder.path : nil
     }
 
@@ -62,7 +63,14 @@ final class Engine: ObservableObject {
         guard let u = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale), u.startAccessingSecurityScopedResource() else { return }
         scoped.append(u)
         var err: NSError?
-        MobileAddPlace(u.lastPathComponent, u.path, &err)
+        MobileAddPlace(Engine.displayName(of: u), u.path, &err)
+    }
+
+    /// The name the Files app shows for a folder (an app's Documents
+    /// folder is shown as the app), else the folder's own name.
+    static func displayName(of url: URL) -> String {
+        if let v = try? url.resourceValues(forKeys: [.localizedNameKey]), let n = v.localizedName, !n.isEmpty { return n }
+        return url.lastPathComponent
     }
 }
 
@@ -133,13 +141,23 @@ struct WebView: UIViewRepresentable {
             case "open":
                 if let s = body["url"] as? String, let u = URL(string: s) { UIApplication.shared.open(u) }
                 resolve(id, true)
+            case "quicklook":
+                // The file itself, in the system's own viewer, inside
+                // Lumpy: plays a clip WebKit cannot, pages a PDF, and so on.
+                guard let p = body["path"] as? String else { resolve(id, false); return }
+                let ql = QLPreviewController()
+                let src = QuickLookSource(url: URL(fileURLWithPath: p))
+                ql.dataSource = src
+                objc_setAssociatedObject(ql, &quickLookKey, src, .OBJC_ASSOCIATION_RETAIN)
+                top()?.present(ql, animated: true)
+                resolve(id, true)
             case "thumb":
                 // A picture of the file, the way the Files app would
                 // draw it: stills, HEIC, a frame of a clip, a PDF's
                 // first page, raws. Comes back as a data URL.
                 guard let p = body["path"] as? String else { resolve(id, nil); return }
                 let w = CGFloat((body["w"] as? Int) ?? 320)
-                let req = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: p), size: CGSize(width: w, height: w), scale: 1, representationTypes: .thumbnail)
+                let req = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: p), size: CGSize(width: w, height: w), scale: UIScreen.main.scale, representationTypes: .thumbnail)
                 QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { rep, _ in
                     let data = rep?.uiImage.jpegData(compressionQuality: 0.82)
                     DispatchQueue.main.async {
@@ -174,4 +192,14 @@ struct WebView: UIViewRepresentable {
             return vc
         }
     }
+}
+
+
+private var quickLookKey = 0
+
+final class QuickLookSource: NSObject, QLPreviewControllerDataSource {
+    let url: URL
+    init(url: URL) { self.url = url }
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
 }

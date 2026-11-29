@@ -779,6 +779,18 @@ with a password asks for it. Finder leftovers (__MACOSX, .DS_Store)
 stay out, every file keeps its date, and a tick sends the archive
 to the Trash once everything is out. It runs as a job in Activity.
 
+On the iPad the page is its own: places are named the way the Files
+app names them (On My iPad › Downloads, iCloud Drive › Scans, a
+drive by its name) and show what was measured; a folder can be
+forgotten again; the rings sit at the top and shrink as the list
+scrolls under them; a bar at the bottom carries what is ticked, with
+Move… and Delete…; a moved file says where it went for a moment,
+since the grid is by size and it keeps its spot; a clip plays in the
+preview, and one the viewer cannot play opens in the system's own
+player inside Lumpy, as can any file with **Open**. What Lumpy sees
+is what iOS grants it: other apps and the system stay out of any
+app's reach, and the page says so.
+
 Beside **Folders**, two more views of the same measurement.
 **Duplicates** finds the same file twice: every file of 1 MB or more
 is compared by length, the ones that share a length are read and

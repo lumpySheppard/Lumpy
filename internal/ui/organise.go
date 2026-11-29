@@ -491,6 +491,7 @@ func (s *Server) moveMany(root string, rels []string, to string) (any, error) {
 	}
 	var moved []string
 	var failed []string
+	var already []string
 	for _, rel := range rels {
 		from, err := insidePlace(root, rel)
 		if err != nil || from == root {
@@ -502,7 +503,8 @@ func (s *Server) moveMany(root string, rels []string, to string) (any, error) {
 			continue
 		}
 		if filepath.Dir(from) == dir {
-			continue // already there
+			already = append(already, rel) // nothing to do
+			continue
 		}
 		dest := filepath.Join(dir, filepath.Base(from))
 		if _, err := os.Stat(dest); err == nil {
@@ -513,6 +515,16 @@ func (s *Server) moveMany(root string, rels []string, to string) (any, error) {
 			failed = append(failed, fmt.Sprintf("%s: %v", filepath.Base(rel), err))
 			continue
 		}
+		// Believe the disk, not the call: the file must now be there
+		// and gone from where it was.
+		if _, err := os.Lstat(dest); err != nil {
+			failed = append(failed, fmt.Sprintf("%s: did not arrive", filepath.Base(rel)))
+			continue
+		}
+		if _, err := os.Lstat(from); err == nil {
+			failed = append(failed, fmt.Sprintf("%s: still where it was", filepath.Base(rel)))
+			continue
+		}
 		moved = append(moved, rel)
 	}
 	if moved == nil {
@@ -521,7 +533,10 @@ func (s *Server) moveMany(root string, rels []string, to string) (any, error) {
 	if failed == nil {
 		failed = []string{}
 	}
-	out := map[string]any{"ok": true, "moved": moved, "failed": failed}
+	if already == nil {
+		already = []string{}
+	}
+	out := map[string]any{"ok": true, "moved": moved, "failed": failed, "already": already}
 	if len(moved) > 0 {
 		if j, err := s.measure(root); err == nil && j != nil {
 			out["job"] = j.ID

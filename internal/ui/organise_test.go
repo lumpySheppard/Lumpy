@@ -153,3 +153,21 @@ func TestMoveManyThroughAPI(t *testing.T) {
 	}
 	waitJobs(t, s, ts)
 }
+
+func TestPlaceLabel(t *testing.T) {
+	for _, c := range []struct{ name, path, want, where string }{
+		{"File Provider Storage", "/private/var/mobile/Containers/Shared/AppGroup/X/File Provider Storage", "On My iPad", ""},
+		{"Downloads", "/private/var/mobile/Containers/Shared/AppGroup/X/File Provider Storage/Downloads", "Downloads", "On My iPad"},
+		{"Documents", "/private/var/mobile/Containers/Data/Application/Y/Documents", "An app's folder", "On My iPad"},
+		{"DaVinci Resolve", "/private/var/mobile/Containers/Data/Application/Y/Documents", "DaVinci Resolve", "On My iPad"},
+		{"com~apple~CloudDocs", "/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs", "iCloud Drive", ""},
+		{"Scans", "/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/Scans", "Scans", "iCloud Drive"},
+		{"LACIE", "/private/var/mobile/Library/LiveFiles/com.apple.filesystems.userfsd/LACIE", "LACIE", "USB-C"},
+		{"DAY 10", "/private/var/mobile/Library/LiveFiles/com.apple.filesystems.userfsd/LACIE/DAY 10", "DAY 10", "LACIE"},
+	} {
+		got, where := placeLabel(c.name, c.path)
+		if got != c.want || where != c.where {
+			t.Errorf("placeLabel(%q, %q) = %q, %q; want %q, %q", c.name, c.path, got, where, c.want, c.where)
+		}
+	}
+}

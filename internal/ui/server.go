@@ -319,6 +319,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/space/dupes", s.spaceDupes)
 	api("GET /api/space/old", s.spaceOld)
 	api("GET /api/space/thumb", s.spaceThumb)
+	api("GET /api/space/file", s.spaceFile)
 	api("POST /api/pull", s.analysePull)
 	api("POST /api/pull/run", s.runPull)
 	api("POST /api/pull/paths", s.pullPaths)

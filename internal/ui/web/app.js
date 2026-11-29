@@ -653,6 +653,7 @@ function renderCounts() {
 function render() {
   if (!S.state) return;
   closePlayers();
+  spaceSelBarOff();
   renderCounts();
   renderToolbar();
   const main = $("#main");
@@ -3702,19 +3703,20 @@ async function renderSpace1() {
   const crumbs = SP.at ? SP.at.split("/") : [];
   main.innerHTML = `<div class="space">
     <div class="page-bar"><div class="toolbar-title">${ICON.pie}Space</div>
-      <label class="select"><select id="sp-place">${SP.places.map((p) => `<option value="${esc(p.path)}" ${p.path === SP.root ? "selected" : ""}>${esc(p.name)}${p.size ? ` · ${bytes(p.size - p.free)} of ${bytes(p.size)} used` : ""}</option>`).join("")}</select></label>
+      <label class="select"><select id="sp-place">${SP.places.map((p) => `<option value="${esc(p.path)}" ${p.path === SP.root ? "selected" : ""}>${p.where ? esc(p.where) + " › " : ""}${esc(p.name)}${spaceOnly ? (p.done ? ` · ${bytes(p.measured)}` : "") : (p.size ? ` · ${bytes(p.size - p.free)} of ${bytes(p.size)} used` : "")}</option>`).join("")}</select></label>
+      ${spaceOnly && native && SP.places.length ? `<button class="icon-btn" id="sp-forget" title="Forget this folder (nothing in it is touched)">${ICON.x}</button>` : ""}
       ${spaceOnly && native ? `<button class="btn" id="sp-add" title="Grant Lumpy a folder from the Files app: On My iPad, a plugged-in drive, iCloud Drive, or a folder another app shows there">${ICON.plus}Add folder…</button>` : ""}
       ${SP.places.length ? `<button class="btn ${d ? "" : "primary"}" id="sp-scan" ${SP.busy ? "disabled" : ""}>${SP.busy ? "Measuring…" : d ? ICON.refresh + "Measure again" : ICON.play + "Measure"}</button>` : ""}
-      ${place.size ? `<span class="pills"><span class="pill">Used:<b>${bytes(place.size - place.free)}</b></span><span class="pill">Free:<b>${bytes(place.free)}</b></span>${d ? `<span class="pill" title="What the measurement found; the rest is hidden system files, snapshots and purgeable space">Measured:<b>${bytes(d.total)}</b></span>` : ""}</span>` : ""}
+      ${place.size && !spaceOnly ? `<span class="pills"><span class="pill">Used:<b>${bytes(place.size - place.free)}</b></span><span class="pill">Free:<b>${bytes(place.free)}</b></span>${d ? `<span class="pill" title="What the measurement found; the rest is hidden system files, snapshots and purgeable space">Measured:<b>${bytes(d.total)}</b></span>` : ""}</span>` : ""}
       <div class="right">${SP.sel.size ? `<button class="btn danger" id="sp-trash">${ICON.trash}${spaceOnly ? `Delete ${SP.sel.size}…` : `Move ${SP.sel.size} to the Trash…`}</button>` : ""}</div>
     </div>
     ${spaceOnly && !SP.places.length ? `<div class="empty">${ICON.pie}<h2>Add a folder to measure</h2><p>Lumpy for iPad measures the folders you grant it from the Files app: On My iPad, a drive on the USB-C port, iCloud Drive, or a folder another app shows there, such as DaVinci Resolve's. Tap <b>Add folder…</b>, choose one, and then <b>Measure</b>.</p></div>` : ""}
     ${SP.busy ? `<div class="empty">${loadingGlyph("")}<h2>Measuring ${esc(place.name || SP.root)}</h2><p id="sp-prog">${bytes(SP.data && SP.data.bytes || 0)} so far · see Activity for the folder it's reading</p></div>`
     : !d ? `<div class="empty">${ICON.pie}<h2>What's taking the room?</h2><p>Lumpy measures every folder on ${esc(place.name || "the disk")} and draws it as rings: the bigger the slice, the more it holds. Click a slice to look inside, hover for its size, tick the things to go and move them to the Trash in one go. Nothing is touched until you say so.</p><p><button class="btn primary" id="sp-scan2">${ICON.play}Measure ${esc(place.name || "")}</button></p></div>`
     : `<div class="sp-body ${SP.view === "move" ? "mv" : ""}">
-        ${SP.view === "move" ? "" : `<div class="sp-chart" id="sp-chart">${sunburst(d.node)}</div>`}
+        ${SP.view === "move" ? "" : `<div class="sp-hero" id="sp-hero"><div class="sp-chart" id="sp-chart">${sunburst(d.node)}${spaceOnly ? `<p class="hint sp-cover">${bytes(d.total)} is what iOS lets Lumpy see here. The rest of the iPad is in Settings › General › iPad Storage.</p>` : ""}</div></div>`}
         <div class="sp-side">
-          <div class="seg sp-views" id="sp-views">${[["folders", "Folders"], ["dupes", "Duplicates"], ["old", "Not touched in a year"], ["move", "Move files"], ["negs", "Negatives"]].map(([v, l]) => `<button data-spv="${v}" class="${SP.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
+          <div class="seg sp-views" id="sp-views">${[["folders", "Folders"], ["dupes", "Duplicates"], ["old", spaceOnly ? "Untouched" : "Not touched in a year"], ["move", "Move files"], ["negs", "Negatives"]].map(([v, l]) => `<button data-spv="${v}" class="${SP.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
           ${SP.view === "dupes" ? spaceDupesHTML() : SP.view === "old" ? spaceOldHTML() : SP.view === "move" ? spaceMoveHTML() : SP.view === "negs" ? spaceNegsHTML() : `
           <div class="crumbs"><button class="crumb" data-sp-go="">${esc(place.name || SP.root)}</button>${crumbs.map((c, i) => `<span class="hint">›</span><button class="crumb" data-sp-go="${esc(crumbs.slice(0, i + 1).join("/"))}">${esc(c)}</button>`).join("")}</div>
           <div class="sp-head"><b>${bytes(d.node.bytes)}</b><span class="hint">· ${d.node.files.toLocaleString()} files · ${d.total ? Math.round((d.node.bytes / d.total) * 100) : 0}% of what was measured</span>
@@ -3744,6 +3746,7 @@ async function renderSpace1() {
   const scan = async () => { try { await api("/api/space/scan", { method: "POST", body: { path: SP.root } }); SP.busy = true; renderSpace(); loadJobs(); } catch (e) { toast(e.message, true); } };
   if ($("#sp-scan")) $("#sp-scan").onclick = scan;
   if ($("#sp-scan2")) $("#sp-scan2").onclick = scan;
+  if ($("#sp-forget")) $("#sp-forget").onclick = async () => { if (!confirm(`Forget ${place.name}? Nothing in it is touched; add it again any time.`)) return; try { await api("/api/space/places?path=" + encodeURIComponent(SP.root), { method: "DELETE" }); SP.places = null; SP.root = ""; SP.data = null; renderSpace(); } catch (e) { toast(e.message, true); } };
   if ($("#sp-add")) $("#sp-add").onclick = async () => {
     const path = await nativeCall("pickFolder", {});
     if (!path) return;
@@ -3790,6 +3793,8 @@ async function renderSpace1() {
   if ($("#sp-trash")) $("#sp-trash").onclick = () => spaceTrash(d);
   for (const b of document.querySelectorAll("[data-spv]")) b.onclick = () => { SP.view = b.dataset.spv; if (SP.view === "dupes" && !SP.dupes) spaceDupesLoad(); if (SP.view === "old" && !SP.old) spaceOldLoad(); if (SP.view === "move" && !SP.mv.files) spaceMoveLoad(); if (SP.view === "negs" && !SP.ng.data) spaceNegsLoad(); renderSpace(); };
   spaceNegsWire(d);
+  spaceHero();
+  spaceSelBar(d);
   spaceMoveWire();
   if ($("#sp-dupes-go")) $("#sp-dupes-go").onclick = async () => { try { await api("/api/space/dupes?path=" + encodeURIComponent(SP.root), { method: "POST" }); SP.dupes = { busy: true }; renderSpace(); loadJobs(); } catch (e) { toast(e.message, true); } };
   for (const b of document.querySelectorAll("[data-sp-dkind]")) b.onclick = () => { SP.dkind = b.dataset.spDkind; renderSpace(); };
@@ -3826,9 +3831,10 @@ function spaceTilesHTML(d) {
       <div class="sp-pic">${pic}</div>
       <label class="sp-tile-foot"><input type="checkbox" class="pick" data-sp-pick="${esc(rel)}" ${SP.sel.has(rel) ? "checked" : ""}><span class="sp-tile-name">${tagDots(SP.tags && SP.tags[c.name])}${esc(c.name)}</span><span class="sp-size">${bytes(c.bytes)}</span></label>
       ${vd && vd.level !== "check" ? `<span class="vd ${vd.level}" title="${esc(vd.why)}">${VD_LABEL[vd.level]}</span>` : ""}
-      <span class="sp-acts">${c.dir ? `<button class="icon-btn" data-sp-open="${esc(rel)}" title="Look inside">${ICON.right}</button>` : ""}${!c.dir && isArchive(c.name) ? `<button class="icon-btn" data-sp-unpack="${esc(rel)}" title="Unpack here">${ICON.unpack}</button>` : ""}<button class="icon-btn" data-sp-tag="${esc(rel)}" title="Tag colour">${ICON.tag}</button><button class="icon-btn" data-sp-edit="${esc(rel)}" title="Rename">${ICON.edit}</button><button class="icon-btn" data-sp-move="${esc(rel)}" title="Move to another folder here">${ICON.folder}</button>${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`;
+      <span class="sp-acts">${c.dir ? `<button class="icon-btn" data-sp-open="${esc(rel)}" title="Look inside">${ICON.right}</button>` : ""}${!c.dir && isArchive(c.name) ? `<button class="icon-btn" data-sp-unpack="${esc(rel)}" title="Unpack here">${ICON.unpack}</button>` : ""}${spaceOnly ? "" : `<button class="icon-btn" data-sp-tag="${esc(rel)}" title="Tag colour">${ICON.tag}</button><button class="icon-btn" data-sp-edit="${esc(rel)}" title="Rename">${ICON.edit}</button><button class="icon-btn" data-sp-move="${esc(rel)}" title="Move to another folder here">${ICON.folder}</button>`}${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`;
   }).join("")}</div>${rest ? `<div class="hint" style="margin-top:8px">${rest.rest.toLocaleString()} smaller items · ${bytes(rest.bytes)}</div>` : ""}`;
 }
+function spaceSelBarOff() { const b = $("#sel-bar"); if (b) b.remove(); }
 function spPreviewable(name) { const e = (name.split(".").pop() || "").toLowerCase(), k = SP_KIND[e]; return k === "image" || k === "video" || e === "pdf"; }
 // Pictures of files: the engine renders them on the Mac; on the iPad
 // the app does, through the same renderer the Files app uses, so
@@ -3859,7 +3865,7 @@ function fillNativeThumbs() {
     const img = NT.queue.shift();
     if (!document.contains(img)) return next();
     NT.running++;
-    nativeThumb(img.dataset.nthumb, +img.dataset.w).then((u) => { if (u) img.src = u; else img.replaceWith(Object.assign(document.createElement("span"), { className: "sp-nopic", textContent: "no preview" })); }).catch(() => {}).finally(() => { NT.running--; next(); });
+    nativeThumb(img.dataset.nthumb, +img.dataset.w).then((u) => { if (u) { img.onload = () => img.classList.add("in"); img.src = u; } else img.replaceWith(Object.assign(document.createElement("span"), { className: "sp-nopic", textContent: "no preview" })); }).catch(() => {}).finally(() => { NT.running--; next(); });
   };
   next(); next(); next();
 }
@@ -3878,13 +3884,40 @@ function spacePeek(rel, d, files) {
     const p = list[i], c = files ? (files.find((f) => f.rel === p) || {}) : ((d.node.children || []).find((x) => here + x.name === p) || {});
     if (c.size && !c.bytes) c.bytes = c.size;
     const src = `/api/space/thumb?path=${encodeURIComponent(SP.root)}&rel=${encodeURIComponent(p)}&w=1600&t=${token}`;
-    openSheet(`<div class="sheet-head"><div><h2>${esc(p.split("/").pop())}</h2><div class="sub">${bytes(c.bytes || 0)} · ${i + 1} of ${list.length} ${files ? "listed" : "in this folder"} · ← → to step through</div></div><div class="actions">${native ? `<button class="btn small" data-sp-reveal="${esc(p)}">${ICON.reveal}Show in Finder</button>` : ""}<button class="icon-btn" id="pk-prev" ${i ? "" : "disabled"}>${ICON.back}</button><button class="icon-btn" id="pk-next" ${i < list.length - 1 ? "" : "disabled"}>${ICON.right}</button><button class="icon-btn" id="pk-close">${ICON.x}</button></div></div>
+    const isClip = SP_KIND[(p.split(".").pop() || "").toLowerCase()] === "video";
+    openSheet(`<div class="sheet-head"><div><h2>${esc(p.split("/").pop())}</h2><div class="sub">${bytes(c.bytes || 0)} · ${i + 1} of ${list.length}${spaceOnly ? "" : ` ${files ? "listed" : "in this folder"} · ← → to step through`}</div></div><div class="actions">${SP.view === "folders" ? `<button class="icon-btn" data-pk-tag="${esc(p)}" title="Tag colour">${ICON.tag}</button><button class="icon-btn" data-pk-rename="${esc(p)}" title="Rename">${ICON.edit}</button><button class="icon-btn" data-pk-move="${esc(p)}" title="Move to another folder">${ICON.folder}</button>` : ""}${native && spaceOnly ? `<button class="btn small" data-sp-ql="${esc(p)}" title="The system's own viewer, inside Lumpy">${ICON.eye}Open</button>` : ""}${native && !spaceOnly ? `<button class="btn small" data-sp-reveal="${esc(p)}">${ICON.reveal}Show in Finder</button>` : ""}<button class="icon-btn" id="pk-prev" ${i ? "" : "disabled"}>${ICON.back}</button><button class="icon-btn" id="pk-next" ${i < list.length - 1 ? "" : "disabled"}>${ICON.right}</button><button class="icon-btn" id="pk-close">${ICON.x}</button></div></div>
       <div class="sheet-body peek"><div class="peek-box">${loadingGlyph("Rendering…")}</div></div>`, true);
     $("#pk-close").onclick = close;
     const bx = $(".peek-box"); if (bx) { bx.ontouchstart = swipe.start; bx.ontouchend = swipe.end; }
     $("#pk-prev").onclick = () => { if (i > 0) { i--; draw(); } };
     $("#pk-next").onclick = () => { if (i < list.length - 1) { i++; draw(); } };
     for (const b of document.querySelectorAll(".sheet [data-sp-reveal]")) b.onclick = () => nativeCall("reveal", { path: SP.root.replace(/\/$/, "") + "/" + b.dataset.spReveal });
+    for (const b of document.querySelectorAll(".sheet [data-sp-ql]")) b.onclick = () => nativeCall("quicklook", { path: SP.root.replace(/\/$/, "") + "/" + b.dataset.spQl });
+    for (const b of document.querySelectorAll(".sheet [data-pk-tag]")) b.onclick = () => spaceTagMenu(b.dataset.pkTag, SP.tags && SP.tags[b.dataset.pkTag.split("/").pop()], b);
+    for (const b of document.querySelectorAll(".sheet [data-pk-rename]")) b.onclick = () => { close(); SP.editing = b.dataset.pkRename; SP.thumbs = false; renderSpace().then(() => { const i = document.querySelector("[data-sp-newname]"); if (i) { i.focus(); const dot = i.value.lastIndexOf("."); i.setSelectionRange(0, dot > 0 ? dot : i.value.length); } }); };
+    for (const b of document.querySelectorAll(".sheet [data-pk-move]")) b.onclick = () => { close(); spaceMoveDialog(d, b.dataset.pkMove); };
+    // A clip plays, right here; when this WebKit cannot play the
+    // format, its first frame shows with a way to the system player.
+    if (isClip) {
+      const box = $(".peek-box");
+      const v = document.createElement("video");
+      v.className = "peek-video"; v.controls = true; v.autoplay = true; v.playsInline = true; v.preload = "metadata";
+      v.src = `/api/space/file?path=${encodeURIComponent(SP.root)}&rel=${encodeURIComponent(p)}&t=${token}`;
+      let fell = false;
+      const fallback = async (why) => {
+        if (fell) return; fell = true;
+        v.remove();
+        let still = "";
+        try { if (nativeThumbs) { const u = await nativeThumb(p, 1600); if (u) still = `<img src="${u}" alt="">`; } else { const res = await fetch(src, { headers: { "X-Lumpy-Token": token } }); if (res.ok) still = `<img src="${URL.createObjectURL(await res.blob())}" alt="">`; } } catch {}
+        if (box) box.innerHTML = `${still}<p class="hint" style="margin:10px 0 0">${esc(why)}${native && spaceOnly ? ` · <button class="btn small" data-sp-ql="${esc(p)}">${ICON.eye}Open in the system player</button>` : ""}</p>`;
+        for (const b of document.querySelectorAll(".sheet [data-sp-ql]")) b.onclick = () => nativeCall("quicklook", { path: SP.root.replace(/\/$/, "") + "/" + b.dataset.spQl });
+      };
+      v.onerror = () => fallback("This format does not play in this viewer; here is its first frame.");
+      // Some formats neither play nor fail: give them a few seconds.
+      setTimeout(() => { if (document.contains(v) && !v.videoWidth) fallback("This format does not play in this viewer; here is its first frame."); }, 6000);
+      if (box) { box.innerHTML = ""; box.appendChild(v); }
+      return;
+    }
     try {
       let url;
       if (nativeThumbs) { url = await nativeThumb(p, 1600); if (!url) throw new Error("the iPad has no preview for this file"); }
@@ -3972,7 +4005,8 @@ function spaceMoveHTML() {
   const pickedBytes = picked.reduce((t, f) => t + f.size, 0);
   const all = Object.values(m.counts).reduce((t, n) => t + n, 0);
   const dir = (rel) => rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
-  const rows = m.files.map((f) => `<div class="sp-row mv-file ${SP.sel.has(f.rel) ? "picked" : ""}" data-sp-row="${esc(f.rel)}"><input type="checkbox" class="pick" data-sp-pick="${esc(f.rel)}" ${SP.sel.has(f.rel) ? "checked" : ""}><span class="sp-name" title="${esc(f.rel)}">${tagDots(f.tags)}${esc(f.rel.split("/").pop())}<small class="hint mono"> <button class="linkish" data-mv-go="${esc(dir(f.rel))}" title="See it in Folders">${esc(dir(f.rel) || "top of the place")}</button></small></span><span class="hint" style="white-space:nowrap">${when2(f.mtime)}</span><span class="sp-size">${bytes(f.size)}</span><span class="sp-acts">${isArchive(f.rel) ? `<button class="icon-btn" data-sp-unpack="${esc(f.rel)}" title="Unpack beside it">${ICON.unpack}</button>` : ""}${!spPreviewable(f.rel) ? "" : `<button class="icon-btn" data-sp-peek="${esc(f.rel)}" title="Preview">${ICON.eye}</button>`}${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(f.rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`).join("");
+  const flashed = (rel) => m.flash && m.flash.rels.has(rel) ? `<span class="moved-badge">${ICON.right}${esc(m.flash.to)}</span>` : "";
+  const rows = m.files.map((f) => `<div class="sp-row mv-file ${SP.sel.has(f.rel) ? "picked" : ""} ${m.flash && m.flash.rels.has(f.rel) ? "moved" : ""}" data-sp-row="${esc(f.rel)}"><input type="checkbox" class="pick" data-sp-pick="${esc(f.rel)}" ${SP.sel.has(f.rel) ? "checked" : ""}><span class="sp-name" title="${esc(f.rel)}">${tagDots(f.tags)}${esc(f.rel.split("/").pop())}${flashed(f.rel)}<small class="hint mono"> <button class="linkish" data-mv-go="${esc(dir(f.rel))}" title="See it in Folders">${esc(dir(f.rel) || "top of the place")}</button></small></span><span class="hint" style="white-space:nowrap">${when2(f.mtime)}</span><span class="sp-size">${bytes(f.size)}</span><span class="sp-acts">${isArchive(f.rel) ? `<button class="icon-btn" data-sp-unpack="${esc(f.rel)}" title="Unpack beside it">${ICON.unpack}</button>` : ""}${!spPreviewable(f.rel) ? "" : `<button class="icon-btn" data-sp-peek="${esc(f.rel)}" title="Preview">${ICON.eye}</button>`}${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(f.rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`).join("");
   const tree = (n, depth) => (n.children || []).map((c) => {
     const open = m.open.has(c.rel), kids = (c.children || []).length;
     return `<div class="mv-row" style="padding-left:${6 + depth * 18}px" data-mv-row="${esc(c.rel)}">
@@ -3986,8 +4020,8 @@ function spaceMoveHTML() {
     <div class="mv-files">
       <div class="chips mv-kinds">${MV_KINDS.map(([k, l]) => `<button class="chip ${m.kind === k ? "on" : ""}" data-mv-kind="${k}">${l}<small>${(k === "all" ? all : m.counts[k] || 0).toLocaleString()}</small></button>`).join("")}</div>
       <div class="mv-tools"><label class="search"><input class="path-input" id="mv-q" value="${esc(m.q)}" placeholder="Filter by name"></label><span class="hint">${m.files.length.toLocaleString()}${m.more ? "+" : ""} files · ${bytes(m.total)}</span><span class="right"><div class="seg sp-mode" title="Show the files as thumbnails"><button data-mvm="list" class="${m.thumbs ? "" : "on"}">List</button><button data-mvm="thumbs" class="${m.thumbs ? "on" : ""}">Thumbnails</button></div><button class="btn small" id="mv-all" ${m.files.length ? "" : "disabled"}>Pick all</button><button class="btn small" id="mv-none" ${SP.sel.size ? "" : "disabled"}>None</button></span></div>
-      ${m.thumbs && m.files.length ? `<div class="mv-filelist"><div class="sp-tiles">${m.files.map((f) => `<div class="sp-tile ${SP.sel.has(f.rel) ? "picked" : ""}" data-sp-row="${esc(f.rel)}" title="${esc(f.rel)}">
-        <div class="sp-pic" ${spPreviewable(f.rel) ? `data-sp-peek="${esc(f.rel)}"` : ""}>${spPreviewable(f.rel) ? spPicHTML(f.rel, 320) : `<span class="sp-glyph">${isArchive(f.rel) ? ICON.unpack : ICON.file}</span>`}</div>
+      ${m.thumbs && m.files.length ? `<div class="mv-filelist"><div class="sp-tiles">${m.files.map((f) => `<div class="sp-tile ${SP.sel.has(f.rel) ? "picked" : ""} ${m.flash && m.flash.rels.has(f.rel) ? "moved" : ""}" data-sp-row="${esc(f.rel)}" title="${esc(f.rel)}">
+        <div class="sp-pic" ${spPreviewable(f.rel) ? `data-sp-peek="${esc(f.rel)}"` : ""}>${spPreviewable(f.rel) ? spPicHTML(f.rel, 320) : `<span class="sp-glyph">${isArchive(f.rel) ? ICON.unpack : ICON.file}</span>`}${f.kind === "video" ? `<span class="play-badge">${ICON.play}</span>` : ""}${flashed(f.rel)}</div>
         <label class="sp-tile-foot"><input type="checkbox" class="pick" data-sp-pick="${esc(f.rel)}" ${SP.sel.has(f.rel) ? "checked" : ""}><span class="sp-tile-name">${tagDots(f.tags)}${esc(f.rel.split("/").pop())}</span><span class="sp-size">${bytes(f.size)}</span></label>
         <small class="hint mono sp-tile-where"><button class="linkish" data-mv-go="${esc(dir(f.rel))}" title="See it in Folders">${esc(dir(f.rel) || "top")}</button></small>
         <span class="sp-acts">${isArchive(f.rel) ? `<button class="icon-btn" data-sp-unpack="${esc(f.rel)}" title="Unpack beside it">${ICON.unpack}</button>` : ""}${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(f.rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`).join("")}</div></div>` : `<div class="sp-list mv-filelist">${rows || `<div class="hint">No ${(MV_KINDS.find(([k]) => k === m.kind) || ["", "files"])[1].toLowerCase()} ${m.q ? "called that " : ""}in ${esc((SP.places.find((p) => p.path === SP.root) || {}).name || "this place")}.</div>`}</div>`}
@@ -4030,10 +4064,17 @@ async function spaceMoveTo(to) {
   m.busy = true; renderSpace();
   try {
     const r = await api("/api/space/organise", { method: "POST", body: { path: SP.root, op: "move", rels, to } });
-    m.undo = r.moved.length ? { n: r.moved.length, to, back: r.moved.map((f) => ({ now: (to ? to + "/" : "") + base(f), dir: dir(f) })) } : null;
+    const already = r.already || [];
+    if (r.moved.length) {
+      m.undo = { n: r.moved.length, to, back: r.moved.map((f) => ({ now: (to ? to + "/" : "") + base(f), dir: dir(f) })) };
+      // The moved ones stay where they were in the grid (it is by size), so they say where they went for a while.
+      m.flash = { rels: new Set(r.moved.map((f) => (to ? to + "/" : "") + base(f))), to: to || "the top" };
+      clearTimeout(m.flashT); m.flashT = setTimeout(() => { m.flash = null; renderSpace(); }, 7000);
+    }
     SP.sel.clear();
     if (r.failed.length) toast(r.failed.length === 1 ? r.failed[0] : `${r.failed.length} could not go: ${r.failed[0]}…`, true);
-    else toast(`${r.moved.length} moved to ${to || "the top"}`);
+    else if (!r.moved.length && already.length) toast(already.length === 1 ? `${base(already[0])} is already in ${to || "the top"}` : `All ${already.length} are already in ${to || "the top"}`);
+    else toast(`${r.moved.length} moved to ${to || "the top"}${already.length ? ` · ${already.length} already there` : ""}`);
   } catch (e) { toast(e.message, true); }
   m.busy = false;
   await spaceMoveLoad();
@@ -4124,9 +4165,9 @@ function spaceNegsHTML() {
   const pickedBytes = picked.reduce((t, p) => t + p.negative.size, 0);
   const zpicked = g.zips.filter((z) => SP.sel.has(z.rel));
   const row = (f, cls) => `<div class="sp-row ng-row ${cls}" data-sp-row="${esc(f.rel)}">${cls === "neg" ? `<input type="checkbox" class="pick" data-sp-pick="${esc(f.rel)}" ${SP.sel.has(f.rel) ? "checked" : ""}>` : `<span></span>`}<span class="sp-name" title="${esc(f.rel)}"><span class="ng-pic" ${spPreviewable(f.rel) ? `data-sp-peek="${esc(f.rel)}"` : ""}>${spPreviewable(f.rel) ? spPicHTML(f.rel, 160) : `<span class="sp-glyph">${ICON.file}</span>`}</span><span class="ng-text"><b>${esc(f.rel.split("/").pop())}</b><small class="hint mono"><button class="linkish" data-mv-go="${esc(dir(f.rel))}">${esc(dir(f.rel) || "top")}</button></small></span></span><span class="hint">${cls === "neg" ? "negative" : "positive"}</span><span class="sp-size">${bytes(f.size)}</span><span class="sp-acts">${native && !spaceOnly ? `<button class="icon-btn" data-sp-reveal="${esc(f.rel)}" title="Show in Finder">${ICON.reveal}</button>` : ""}</span></div>`;
-  return `<div class="sp-head"><b>${g.pairs.length} pictures with a negative and a positive</b><span class="hint">· negatives ${bytes(g.negativeBytes)} · positives ${bytes(g.positiveBytes)}</span>
+  return `<div class="sp-head"><b>${g.pairs.length} negative${g.pairs.length === 1 ? "" : "s"} with positives</b><span class="hint">· ${bytes(g.negativeBytes)} of negatives · ${bytes(g.positiveBytes)} of positives</span>
       <span class="sp-head-acts"><button class="btn small" id="ng-all" ${g.pairs.length ? "" : "disabled"}>Pick all negatives</button><button class="btn small" id="ng-none" ${SP.sel.size ? "" : "disabled"}>None</button></span></div>
-    <p class="hint" style="margin:0 0 10px">A negative is the file most like the original: a raw or TIFF over a JPEG, a bigger file over a smaller, a folder called scans or originals over one called exports or edits. Its positives share its name, with whatever an app hung on the end. Tick the negatives that can go once the positive is the one you keep, then put them in the Trash, or make each a smaller JPEG in its place (its name and date stay; on a Mac the metadata too).</p>
+    <p class="hint" style="margin:0 0 10px">Each picture's original (a raw, a TIFF, the bigger file) matched by name to its edits and exports. Tick the negatives whose positive is the keeper, then ${spaceOnly ? "delete them" : "put them in the Trash"} or make them smaller JPEGs in place.</p>
     ${picked.length ? `<div class="mv-undo ng-bar"><span><b>${picked.length} negatives · ${bytes(pickedBytes)}</b></span><button class="btn small" id="ng-recompress">${ICON.edit}Make them smaller JPEGs…</button><button class="btn small danger" id="ng-trash">${ICON.trash}${spaceOnly ? "Delete" : "Move to the Trash"}…</button></div>` : ""}
     <div class="sp-list ng-list">${g.pairs.map((p) => row(p.negative, "neg") + p.positives.map((q) => row(q, "pos")).join("")).join("") || `<div class="hint">No picture here exists twice under one name.</div>`}</div>
     ${g.zips.length ? `<div class="sp-head" style="margin-top:18px"><b>${g.zips.length} unpacked zip${g.zips.length === 1 ? "" : "s"}</b><span class="hint">· their files are already out, by name</span>${zpicked.length ? `<span class="sp-head-acts"><button class="btn small danger" id="ng-ztrash">${ICON.trash}${spaceOnly ? "Delete" : "Move to the Trash"} ${zpicked.length}…</button></span>` : ""}</div>
@@ -4208,6 +4249,52 @@ async function spaceUnpack(rel) {
   };
   draw(); load();
 }
+// On the iPad the rings sit at the top and shrink as the list scrolls
+// under them, the way a large title does, so they stay in view.
+function spaceHero() {
+  const hero = $("#sp-hero"), main = $("#main");
+  if (!hero || !spaceOnly) return;
+  // The header keeps its height in the page, so nothing below it
+  // moves but by the finger. It slides up under the top edge until a
+  // band of it is left, and the rings are carried back down to the
+  // top edge and scaled to fit the band: pinned, and shrinking.
+  const chart = hero.querySelector(".sp-chart");
+  hero.style.setProperty("--k", "1"); hero.style.setProperty("--s", "0px");
+  const full = chart.offsetHeight, kmin = 0.42, band = Math.round(full * kmin);
+  hero.style.setProperty("--hero-h", full + "px");
+  hero.style.setProperty("--hero-band", band + "px");
+  const update = () => {
+    // How far the header's top has gone under the page's top edge.
+    const s = Math.max(0, Math.min(full - band, main.getBoundingClientRect().top - hero.getBoundingClientRect().top));
+    const k = Math.max(kmin, Math.min(1, (full - s) / full));
+    hero.style.setProperty("--s", s + "px");
+    hero.style.setProperty("--k", k.toFixed(3));
+    hero.classList.toggle("small", k < 0.95);
+  };
+  update();
+  main.onscroll = update;
+}
+// pickedBytes adds up what is ticked, from whatever view knows the sizes.
+function pickedBytes(d) {
+  let t = 0;
+  const seen = new Set();
+  const add = (rel, n) => { if (SP.sel.has(rel) && !seen.has(rel)) { seen.add(rel); t += n || 0; } };
+  if (d && d.node) for (const c of d.node.children || []) add(SP.at ? SP.at + "/" + c.name : c.name, c.bytes);
+  if (SP.mv.files) for (const f of SP.mv.files) add(f.rel, f.size);
+  if (SP.ng.data) { for (const p of SP.ng.data.pairs) { add(p.negative.rel, p.negative.size); for (const q of p.positives) add(q.rel, q.size); } for (const z of SP.ng.data.zips) add(z.rel, z.size); }
+  if (SP.old) for (const f of SP.old.files || []) add(f.rel, f.disk);
+  return t;
+}
+// The iPad's selection bar: what is ticked, and what can happen to it.
+function spaceSelBar(d) {
+  let bar = $("#sel-bar");
+  if (!spaceOnly || !SP.sel.size) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = document.createElement("div"); bar.id = "sel-bar"; document.body.appendChild(bar); }
+  bar.innerHTML = `<span class="sel-n"><b>${SP.sel.size} picked</b><small>${bytes(pickedBytes(d))}</small></span><span class="sel-acts">${SP.view !== "move" ? `<button class="btn" id="sel-move">${ICON.folder}Move…</button>` : ""}<button class="btn danger" id="sel-trash">${ICON.trash}Delete…</button><button class="btn" id="sel-none">None</button></span>`;
+  if ($("#sel-move")) $("#sel-move").onclick = () => { SP.view = "move"; SP.mv.kind = "all"; SP.mv.q = ""; SP.mv.files = null; renderSpace(); spaceMoveLoad(); };
+  $("#sel-trash").onclick = () => spaceTrash(d);
+  $("#sel-none").onclick = () => { SP.sel.clear(); renderSpace(); };
+}
 async function spaceDupesLoad() {
   try { SP.dupes = await api("/api/space/dupes?path=" + encodeURIComponent(SP.root)); } catch (e) { SP.dupes = { ready: false }; }
   renderSpace();
@@ -4257,7 +4344,11 @@ function spColor(i, depth) {
   return `hsl(${h.toFixed(0)} ${Math.max(35, 72 - depth * 8)}% ${Math.min(74, 50 + depth * 7)}%)`;
 }
 function sunburst(node) {
-  const R0 = 64, RING = 34, RINGS = 4, size = 2 * (R0 + RING * RINGS + 6), cx = size / 2, cy = size / 2;
+  // As many rings as this folder goes deep (up to four), so a flat
+  // folder's one ring fills the chart rather than sitting in a box
+  // sized for four.
+  const depthOf = (n, d) => Math.max(d, ...(n.children || []).filter((c) => c.dir && c.bytes > (node.bytes || 1) * 0.004 / (2 * Math.PI) * 2 * Math.PI).map((c) => depthOf(c, d + 1)));
+  const R0 = 64, RINGS = Math.max(1, Math.min(4, depthOf(node, 1))), RING = Math.round((200 - R0) / RINGS), size = 2 * (R0 + RING * RINGS + 6), cx = size / 2, cy = size / 2;
   const total = node.bytes || 1;
   const segs = [];
   const arc = (r0, r1, a0, a1) => {
@@ -4282,7 +4373,7 @@ function sunburst(node) {
     });
   };
   walk(node, 0, 0, 2 * Math.PI, SP.at, 0);
-  return `<svg viewBox="0 0 ${size} ${size}" class="sp-svg">${segs.join("")}<circle class="sp-center" cx="${cx}" cy="${cy}" r="${R0 - 4}" data-sp-up="1"/><text class="sp-ct" x="${cx}" y="${cy - 4}" text-anchor="middle">${esc(bytes(node.bytes))}</text><text class="sp-cs" x="${cx}" y="${cy + 13}" text-anchor="middle">${SP.at ? "click to go up" : esc((node.name || "").split("/").pop() || "disk")}</text></svg><div class="sp-tip" id="sp-tip" hidden></div>`;
+  return `<svg viewBox="0 0 ${size} ${size}" class="sp-svg">${segs.join("")}<circle class="sp-center" cx="${cx}" cy="${cy}" r="${R0 - 4}" data-sp-up="1"/><text class="sp-ct" x="${cx}" y="${cy - 4}" text-anchor="middle">${esc(bytes(node.bytes))}</text><text class="sp-cs" x="${cx}" y="${cy + 13}" text-anchor="middle">${SP.at ? (spaceOnly ? "tap to go up" : "click to go up") : esc((node.name || "").split("/").pop() || "disk")}</text></svg><div class="sp-tip" id="sp-tip" hidden></div>`;
 }
 function wireSunburst(d) {
   const chart = $("#sp-chart");

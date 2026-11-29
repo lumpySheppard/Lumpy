@@ -52,6 +52,7 @@ type spaceStore struct {
 func (s *Server) spacePlaces(w http.ResponseWriter, r *http.Request) (any, error) {
 	type place struct {
 		Name  string `json:"name"`
+		Where string `json:"where,omitempty"` // on the iPad: On My iPad, iCloud Drive, a drive
 		Path  string `json:"path"`
 		Size  int64  `json:"size"`
 		Free  int64  `json:"free"`
@@ -91,13 +92,101 @@ func (s *Server) spacePlaces(w http.ResponseWriter, r *http.Request) (any, error
 	// The folders added by hand: on the iPad every place is one.
 	for _, pl := range s.places() {
 		if st, err := os.Stat(pl.Path); err == nil && st.IsDir() {
-			add(pl.Name, pl.Path)
+			name, where := pl.Name, ""
+			if s.Mobile {
+				name, where = placeLabel(pl.Name, pl.Path)
+			}
+			add(name, pl.Path)
+			out[len(out)-1].Where = where
+		}
+	}
+	// Two places with one name get told apart by their parent folder.
+	seen := map[string][]int{}
+	for i, p := range out {
+		seen[p.Name] = append(seen[p.Name], i)
+	}
+	for _, idx := range seen {
+		if len(idx) < 2 {
+			continue
+		}
+		for _, i := range idx {
+			if parent := filepath.Base(filepath.Dir(out[i].Path)); parent != "" && parent != "." && parent != "/" {
+				out[i].Name += " (" + parent + ")"
+			}
 		}
 	}
 	if out == nil {
 		out = []place{}
 	}
 	return out, nil
+}
+
+// placeLabel names a granted folder the way the Files app does, from
+// where iOS keeps it: "File Provider Storage" is On My iPad, Mobile
+// Documents is iCloud Drive, LiveFiles is a plugged-in drive, and an
+// app's own Documents folder keeps the name the picker gave it.
+func placeLabel(name, path string) (string, string) {
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	after := func(marker string) (string, bool) {
+		for i, p := range parts {
+			if p == marker {
+				return strings.Join(parts[i+1:], "/"), true
+			}
+		}
+		return "", false
+	}
+	if rest, ok := after("File Provider Storage"); ok {
+		if rest == "" {
+			return "On My iPad", ""
+		}
+		return filepath.Base(rest), "On My iPad"
+	}
+	if rest, ok := after("com~apple~CloudDocs"); ok {
+		if rest == "" {
+			return "iCloud Drive", ""
+		}
+		return filepath.Base(rest), "iCloud Drive"
+	}
+	if rest, ok := after("com.apple.filesystems.userfsd"); ok {
+		segs := strings.Split(rest, "/")
+		if len(segs) == 1 {
+			return segs[0], "USB-C"
+		}
+		return segs[len(segs)-1], segs[0]
+	}
+	for i, p := range parts {
+		if p == "Documents" && i >= 2 && parts[i-2] == "Application" {
+			if name != "" && name != "Documents" {
+				return name, "On My iPad"
+			}
+			return "An app's folder", "On My iPad"
+		}
+	}
+	if name == "" {
+		name = filepath.Base(path)
+	}
+	return name, ""
+}
+
+// spaceFile is GET /api/space/file?path=&rel=: the file itself, for
+// the preview to play a clip or show a picture at full size.
+func (s *Server) spaceFile(w http.ResponseWriter, r *http.Request) (any, error) {
+	root := filepath.Clean(r.URL.Query().Get("path"))
+	rel := strings.Trim(r.URL.Query().Get("rel"), "/")
+	full, err := insidePlace(root, rel)
+	if err != nil || full == root {
+		return nil, badRequest("not a file in the place")
+	}
+	st, err := os.Stat(full)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, httpError{http.StatusNotFound, "not there"}
+	}
+	if ct := contentType(rel); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "private, max-age=0")
+	http.ServeFile(w, r, full)
+	return nil, nil
 }
 
 // A savedPlace is a folder added to the Space tab by hand.
