@@ -4348,10 +4348,20 @@ function spHue(node, i) {
   let a = 0;
   for (let k = 0; k < i; k++) a += (kids[k].bytes / total) * 2 * Math.PI;
   const mid = a + ((kids[i] ? kids[i].bytes : 0) / total) * Math.PI;
-  return 10 + (mid / (2 * Math.PI)) * 330;
+  return mid / (2 * Math.PI);
 }
-function spColor(h, depth) {
-  return `hsl(${((h % 360) + 360) % 360} ${Math.max(38, 62 - depth * 6)}% ${Math.min(72, 54 + depth * 6)}%)`;
+// Colour runs round the rings as one sweep through Apple's system
+// colours, red to pink the long way, so neighbours shade into one
+// another and a folder's children keep its colour, a touch lighter
+// each ring out.
+const SP_PALETTE = ["#FF3B30", "#FF9500", "#FFCC00", "#34C759", "#00C7BE", "#30B0C7", "#32ADE6", "#007AFF", "#5856D6", "#AF52DE", "#FF2D55"];
+function spColor(t, depth) {
+  const hex = (c) => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
+  const u = ((t % 1) + 1) % 1, n = SP_PALETTE.length, x = u * (n - 1), i = Math.floor(x), f = x - i;
+  const a = hex(SP_PALETTE[i]), b = hex(SP_PALETTE[Math.min(n - 1, i + 1)]);
+  const mix = Math.min(0.42, depth * 0.14);
+  const ch = (k) => Math.round((a[k] + (b[k] - a[k]) * f) * (1 - mix) + 255 * mix);
+  return `rgb(${ch(0)} ${ch(1)} ${ch(2)})`;
 }
 function sunburst(node) {
   // As many rings as this folder goes deep (up to four), so a flat
@@ -4374,7 +4384,7 @@ function sunburst(node) {
       const span = (c.bytes / total) * 2 * Math.PI * ((a1 - a0) / (2 * Math.PI)) / ((n.bytes || 1) / total);
       const b = a + span;
       if (span > 0.004) {
-        const t = depth === 0 ? 10 + (((a + b) / 2) / (2 * Math.PI)) * 330 : top + (i % 3 - 1) * 7, crel = rel ? rel + "/" + c.name : c.name;
+        const t = depth === 0 ? ((a + b) / 2) / (2 * Math.PI) : top + (i % 3 - 1) * 0.012, crel = rel ? rel + "/" + c.name : c.name;
         const pct = ((c.bytes / total) * 100);
         segs.push(`<path class="sp-seg ${c.rest ? "rest" : ""}" d="${arc(R0 + depth * RING, R0 + (depth + 1) * RING - 1.5, a - Math.PI / 2, b - Math.PI / 2)}" fill="${c.rest ? "var(--line-2)" : spColor(t, depth)}" data-sp-seg="${esc(crel)}" data-sp-name="${esc(c.rest ? c.rest.toLocaleString() + " smaller items" : c.name)}" data-sp-size="${bytes(c.bytes)}" data-sp-pct="${pct < 1 ? pct.toFixed(1) : pct.toFixed(0)}" data-sp-dir="${c.dir && !c.rest ? 1 : 0}"/>`);
         if (c.dir) walk(c, depth + 1, a, b, crel, t);
@@ -4383,7 +4393,8 @@ function sunburst(node) {
     });
   };
   walk(node, 0, 0, 2 * Math.PI, SP.at, 0);
-  return `<svg viewBox="0 0 ${size} ${size}" class="sp-svg">${segs.join("")}<circle class="sp-center" cx="${cx}" cy="${cy}" r="${R0 - 4}" data-sp-up="1"/><text class="sp-ct" x="${cx}" y="${cy - 4}" text-anchor="middle">${esc(bytes(node.bytes))}</text><text class="sp-cs" x="${cx}" y="${cy + 13}" text-anchor="middle">${SP.at ? (spaceOnly ? "tap to go up" : "click to go up") : esc((node.name || "").split("/").pop() || "disk")}</text></svg><div class="sp-tip" id="sp-tip" hidden></div>`;
+  const Rmax = R0 + RING * RINGS;
+  return `<svg viewBox="0 0 ${size} ${size}" class="sp-svg"><defs><filter id="sp-soft" x="-2%" y="-2%" width="104%" height="104%"><feGaussianBlur stdDeviation="0.45"/></filter><radialGradient id="sp-shade" cx="${cx}" cy="${cy}" r="${Rmax}" gradientUnits="userSpaceOnUse"><stop offset="${(R0 / Rmax).toFixed(3)}" stop-color="#fff" stop-opacity=".10"/><stop offset="0.72" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".16"/></radialGradient></defs><g class="sp-rings">${segs.join("")}</g><circle class="sp-shade" cx="${cx}" cy="${cy}" r="${Rmax}" fill="url(#sp-shade)" pointer-events="none"/><circle class="sp-center" cx="${cx}" cy="${cy}" r="${R0 - 4}" data-sp-up="1"/><text class="sp-ct" x="${cx}" y="${cy - 4}" text-anchor="middle">${esc(bytes(node.bytes))}</text><text class="sp-cs" x="${cx}" y="${cy + 13}" text-anchor="middle">${SP.at ? (spaceOnly ? "tap to go up" : "click to go up") : esc((node.name || "").split("/").pop() || "disk")}</text></svg><div class="sp-tip" id="sp-tip" hidden></div>`;
 }
 function wireSunburst(d) {
   const chart = $("#sp-chart");

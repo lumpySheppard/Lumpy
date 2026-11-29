@@ -104,7 +104,11 @@ details.notes pre { white-space: pre-wrap; font: 12px/1.5 inherit; color: var(--
 .sp-body { display: grid; grid-template-columns: minmax(360px, 46%) 1fr; gap: 22px; align-items: start; }
 .sp-chart { position: relative; }
 .sp-svg { width: 100%; height: auto; display: block; }
-.sp-seg { stroke: var(--bg); stroke-width: 1.2; cursor: pointer; transition: opacity .12s; }
+.sp-seg { stroke: var(--bg); stroke-width: 1; stroke-linejoin: round; cursor: pointer; transition: opacity .12s; }
+.sp-rings { filter: url(#sp-soft); }
+.sp-svg { filter: drop-shadow(0 14px 30px rgba(0,0,0,.45)); overflow: visible; }
+:root[data-theme="light"] .sp-svg { filter: drop-shadow(0 12px 26px rgba(20,20,40,.16)); }
+.sp-center { stroke-width: 1.5; }
 .sp-seg.rest { cursor: default; }
 .sp-chart:hover .sp-seg:not(.hot) { opacity: .45; }
 .sp-seg.hot { opacity: 1; stroke: var(--text); }
@@ -1414,5 +1418,5 @@ main.map-main { padding: 0; overflow: hidden; }
 :root.space-only .sheet, :root.space-only .sheet.small { width: min(94vw, 1100px); max-height: 92vh; }
 :root.space-only .peek-box img, :root.space-only .peek-video { max-height: 78vh; }
 :root.space-only .sheet-head .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:root.space-only .sp-seg { stroke-width: 1.6; }
+:root.space-only .sp-seg { stroke-width: 1.2; }
 :root.space-only .sp-tile-where { font-family: inherit; font-size: 11.5px; } :root.space-only .sp-tile-where .linkish, :root.space-only .mv-file .linkish { text-decoration: none; }
