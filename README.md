@@ -896,6 +896,16 @@ In Xcode choose your team under Signing & Capabilities and run on the
 iPad. With a free Apple ID the app must be run from Xcode again every
 7 days; a paid developer account lifts that and allows TestFlight.
 
+**Without a current Xcode** (a Mac too old for the Xcode the iPad's
+iPadOS needs): every release also carries `Lumpy-iPad-unsigned.ipa`,
+the same app unsigned. Install [Sideloadly](https://sideloadly.io) or
+[AltStore](https://altstore.io) on the Mac, which works on older
+macOS, plug the iPad in, drop the .ipa on it and sign in with your
+Apple ID; it signs the app and installs it. The same 7-day rule
+applies with a free Apple ID (AltStore renews it by itself while the
+Mac is on the same Wi-Fi), and the first run needs Settings › General
+› VPN & Device Management › trust.
+
 ## Updating
 
 Lumpy checks GitHub Releases twice a day while it is open and shows an

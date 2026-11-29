@@ -40,11 +40,13 @@ jobs:
           echo "Using CI run $RUN_ID"
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n Lumpy-macOS -D app
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n lumpy-macos-universal -D bin
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n Lumpy-iPad -D ipad
+          cp ipad/Lumpy-iPad-unsigned.ipa .
           cp app/Lumpy-macOS.zip .
           unzip -p Lumpy-macOS.zip Lumpy.app/Contents/Info.plist | grep -A1 CFBundleShortVersionString | grep -q "<string>$VERSION</string>"
           cp bin/lumpy lumpy && chmod +x lumpy
           zip -q lumpy-macos-universal.zip lumpy
-          sha256sum Lumpy-macOS.zip lumpy-macos-universal.zip > SHA256SUMS
+          sha256sum Lumpy-macOS.zip lumpy-macos-universal.zip Lumpy-iPad-unsigned.ipa > SHA256SUMS
           cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
@@ -55,4 +57,5 @@ jobs:
           files: |
             Lumpy-macOS.zip
             lumpy-macos-universal.zip
+            Lumpy-iPad-unsigned.ipa
             SHA256SUMS
