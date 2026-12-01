@@ -474,14 +474,18 @@ clip's own timecode and the frame count. **←** and **→** go to the
 previous and next clip in the list, whether or not the current one
 plays. The clapper button in the transport opens the same file in
 QuickTime Player. The camera button pauses and grabs the frame on
-screen at the clip's own size as a PNG, rendered by the decoder from
-the file (so it is the full picture, not a screenshot), named after
-the clip and the timecode (`A001_C002_01.00.01.23.png`), into the
-project's `09_OUTPUT/Stills` when it has one on a plugged-in drive,
-otherwise into `~/Pictures/Lumpy Stills/<project or drive>`; it never
-overwrites an earlier grab. **Stills** in the transport drops down the
-grabs from that clip, each with Show in Finder and a bin, and a button
-for the folder. A grab from a RAW clip's proxy is the proxy's size.
+screen at the clip's own size, rendered by the decoder from the file
+(so it is the full picture, not a screenshot), named after the clip
+and the timecode (`A001_C002_01.00.01.23.png`), into the project's
+`09_OUTPUT/Stills` when it has one on a plugged-in drive, otherwise
+into `~/Pictures/Lumpy Stills/<project or drive>`; it never overwrites
+an earlier grab. The **PNG/JPG** switch beside the camera picks the
+format: PNG is lossless and big (an 8K frame is 60 to 100 MB and takes
+a few seconds), JPEG is a tenth of that and near-instant; the JPEG
+quality is in Settings → Clips. **Stills** in the transport drops down
+the grabs from that clip, each with Show in Finder and a bin, and a
+button for the folder. A grab from a RAW clip's proxy is the proxy's
+size.
 In a browser (`lumpy ui`), the page's own video element plays instead,
 with the same transport.
 Playback itself is macOS's

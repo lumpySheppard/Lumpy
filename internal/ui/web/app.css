@@ -815,6 +815,7 @@ table.list.tidy .select select { min-width: 150px; }
 .transport { display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: var(--panel); border-top: 1px solid var(--line); }
 .transport .icon-btn { width: 28px; height: 26px; color: var(--text); }
 .transport .icon-btn.play { width: 34px; }
+.transport .fmt-btn { height: 22px; padding: 0 7px; font-size: 10.5px; font-weight: 650; letter-spacing: .04em; font-family: var(--mono); margin-left: -2px; }
 .transport .icon-btn svg { width: 14px; height: 14px; }
 .transport .tc { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0 6px; color: var(--text); }
 .transport .tc.dur { color: var(--muted); }

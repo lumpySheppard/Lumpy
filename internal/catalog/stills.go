@@ -1,9 +1,13 @@
 package catalog
 
-import "time"
+import (
+	"path/filepath"
+	"strings"
+	"time"
+)
 
-// A Still is a frame grabbed from a clip in the player: the PNG on
-// disk, and the clip and frame it came from.
+// A Still is a frame grabbed from a clip in the player: the PNG or
+// JPEG on disk, and the clip and frame it came from.
 type Still struct {
 	ID      int64     `json:"id"`
 	DriveID string    `json:"driveId"`
@@ -14,6 +18,18 @@ type Still struct {
 	Width   int       `json:"width"`
 	Height  int       `json:"height"`
 	At      time.Time `json:"at"`
+	// Format is "png" or "jpeg", from the file's name; not stored.
+	Format string `json:"format"`
+}
+
+// SetFormat fills Format from the file's extension.
+func (st *Still) SetFormat() {
+	switch strings.ToLower(filepath.Ext(st.File)) {
+	case ".jpg", ".jpeg":
+		st.Format = "jpeg"
+	default:
+		st.Format = "png"
+	}
 }
 
 // AddStill records a grabbed frame.
@@ -66,5 +82,6 @@ func scanStill(r interface{ Scan(...any) error }) (*Still, error) {
 		return nil, err
 	}
 	st.At = time.Unix(at, 0)
+	st.SetFormat()
 	return &st, nil
 }

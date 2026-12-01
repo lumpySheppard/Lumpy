@@ -428,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let np = nativePlayer, np.owns(body) { np.show((body["on"] as? Bool) ?? true) }
             resolve(id, true, in: from)
         case "player.grab":
-            if let np = nativePlayer { np.grab { [weak self] out in self?.resolve(id, out, in: from) } }
+            if let np = nativePlayer { np.grab(format: (body["format"] as? String) ?? "png", quality: (body["quality"] as? Int) ?? 92) { [weak self] out in self?.resolve(id, out, in: from) } }
             else { resolve(id, ["error": "no player"], in: from) }
         case "quicktime":
             // Play a file in QuickTime Player: the same decoder as the

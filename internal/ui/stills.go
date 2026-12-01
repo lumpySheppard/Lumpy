@@ -1,8 +1,12 @@
 package ui
 
 import (
+	"bufio"
+	"bytes"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
-	"image/png"
+	"image"
 	"io"
 	"net/http"
 	"os"
@@ -17,14 +21,18 @@ import (
 )
 
 // Stills: a frame grabbed from the player, at the clip's own size, as
-// a PNG. It goes into the project's Stills folder when the project has
-// one on a plugged-in drive (09_OUTPUT/Stills in the house template),
-// otherwise into ~/Pictures/Lumpy Stills, and the library remembers
-// which clip and frame it came from.
+// a PNG or a JPEG (Settings → Clips, or the PNG/JPG switch next to the
+// camera). It goes into the project's Stills folder when the project
+// has one on a plugged-in drive (09_OUTPUT/Stills in the house
+// template), otherwise into ~/Pictures/Lumpy Stills, and the library
+// remembers which clip and frame it came from.
 
 // stillsLimit is the most a grab may be: a 8K frame as a PNG is well
 // under it.
 const stillsLimit = 400 << 20
+
+// stillExts are the file endings a grab may have, by image format.
+var stillExts = map[string]string{"png": ".png", "jpeg": ".jpg"}
 
 // clipPath checks the ?path= of a request against a plugged-in drive.
 func (s *Server) clipPath(r *http.Request) (*catalog.Drive, string, string, error) {
@@ -119,35 +127,53 @@ func safeName(s string) string {
 }
 
 // grabStill is POST /api/drives/{id}/still?path=&tc=&frame= with the
-// PNG as the body. The file is named after the clip and the frame's
-// timecode, and never overwrites an earlier grab.
+// PNG or JPEG as the body, or ?from= a file the app rendered itself.
+// The file is named after the clip and the frame's timecode, keeps the
+// format it arrived in, and never overwrites an earlier grab.
 func (s *Server) grabStill(w http.ResponseWriter, r *http.Request) (any, error) {
 	d, rel, _, err := s.clipPath(r)
 	if err != nil {
 		return nil, err
 	}
-	var body []byte
-	if from := r.URL.Query().Get("from"); from != "" {
-		// The app rendered the frame itself (player.swift) into its
-		// temp folder; it is taken from there.
-		clean := filepath.Clean(from)
-		if !strings.Contains(clean, string(filepath.Separator)+"lumpy-stills"+string(filepath.Separator)) || !strings.HasSuffix(clean, ".png") {
+	var (
+		from string // a rendered frame in the app's temp folder: moved, not copied
+		body []byte
+		cfg  image.Config
+		kind string
+	)
+	if from = r.URL.Query().Get("from"); from != "" {
+		from = filepath.Clean(from)
+		ext := strings.ToLower(filepath.Ext(from))
+		if !strings.Contains(from, string(filepath.Separator)+"lumpy-stills"+string(filepath.Separator)) || (ext != ".png" && ext != ".jpg" && ext != ".jpeg") {
 			return nil, badRequest("bad still file")
 		}
-		body, err = os.ReadFile(clean)
+		f, err := os.Open(from)
 		if err != nil {
 			return nil, badRequest("reading the frame: %v", err)
 		}
-		defer os.Remove(clean)
-	} else if body, err = io.ReadAll(io.LimitReader(r.Body, stillsLimit+1)); err != nil {
-		return nil, badRequest("reading the frame: %v", err)
+		cfg, kind, err = image.DecodeConfig(bufio.NewReader(f))
+		f.Close()
+		if err != nil {
+			os.Remove(from)
+			return nil, badRequest("not a PNG or JPEG: %v", err)
+		}
+	} else {
+		if body, err = io.ReadAll(io.LimitReader(r.Body, stillsLimit+1)); err != nil {
+			return nil, badRequest("reading the frame: %v", err)
+		}
+		if len(body) == 0 || len(body) > stillsLimit {
+			return nil, badRequest("the frame is empty or too big")
+		}
+		if cfg, kind, err = image.DecodeConfig(bytes.NewReader(body)); err != nil {
+			return nil, badRequest("not a PNG or JPEG: %v", err)
+		}
 	}
-	if len(body) == 0 || len(body) > stillsLimit {
-		return nil, badRequest("the frame is empty or too big")
-	}
-	cfg, err := png.DecodeConfig(strings.NewReader(string(body)))
-	if err != nil {
-		return nil, badRequest("not a PNG: %v", err)
+	ext, ok := stillExts[kind]
+	if !ok {
+		if from != "" {
+			os.Remove(from)
+		}
+		return nil, badRequest("not a PNG or JPEG")
 	}
 	q := r.URL.Query()
 	tc := q.Get("tc")
@@ -161,22 +187,55 @@ func (s *Server) grabStill(w http.ResponseWriter, r *http.Request) (any, error) 
 	if tag == "" {
 		tag = fmt.Sprintf("f%06d", frame)
 	}
-	name := fmt.Sprintf("%s_%s.png", base, tag)
-	file := filepath.Join(dir, name)
+	file := filepath.Join(dir, base+"_"+tag+ext)
 	for n := 2; ; n++ {
 		if _, err := os.Stat(file); err != nil {
 			break
 		}
-		file = filepath.Join(dir, fmt.Sprintf("%s_%s_%d.png", base, tag, n))
+		file = filepath.Join(dir, fmt.Sprintf("%s_%s_%d%s", base, tag, n, ext))
 	}
-	if err := os.WriteFile(file, body, 0o644); err != nil {
+	if from != "" {
+		err = moveFile(from, file)
+	} else {
+		err = os.WriteFile(file, body, 0o644)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("writing %s: %w", file, err)
 	}
 	st := &catalog.Still{DriveID: d.ID, Path: rel, File: file, TC: tc, Frame: frame, Width: cfg.Width, Height: cfg.Height, At: time.Now()}
+	st.SetFormat()
 	if err := s.db.AddStill(st); err != nil {
 		return nil, err
 	}
 	return st, nil
+}
+
+// moveFile renames a file into place, or copies it over and removes
+// the original when the two are on different volumes.
+func moveFile(from, to string) error {
+	if err := os.Rename(from, to); err == nil {
+		return nil
+	}
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(to)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(to)
+		return err
+	}
+	os.Remove(from)
+	return nil
 }
 
 // clipStills is GET /api/drives/{id}/stills?path=: the frames grabbed
@@ -213,15 +272,46 @@ func (s *Server) stillByID(r *http.Request) (*catalog.Still, error) {
 	return st, nil
 }
 
-// stillFile is GET /api/stills/{id}/file: the PNG itself.
+// stillFile is GET /api/stills/{id}/file: the image itself.
 func (s *Server) stillFile(w http.ResponseWriter, r *http.Request) (any, error) {
 	st, err := s.stillByID(r)
 	if err != nil {
 		return nil, err
 	}
-	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Type", "image/"+st.Format)
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	http.ServeFile(w, r, st.File)
+	return nil, nil
+}
+
+// stillThumbnail is GET /api/stills/{id}/thumb: a small JPEG of the
+// grab for the player's list, made once and kept with the other
+// thumbnails, so the page never decodes a full-size frame per row.
+func (s *Server) stillThumbnail(w http.ResponseWriter, r *http.Request) (any, error) {
+	st, err := s.stillByID(r)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := os.Stat(st.File)
+	if err != nil {
+		return nil, httpError{http.StatusNotFound, "the still's file has gone"}
+	}
+	sum := sha1.Sum([]byte(fmt.Sprintf("still\x00%s\x00%d\x00%d", st.File, fi.Size(), fi.ModTime().Unix())))
+	key := hex.EncodeToString(sum[:])
+	cache := filepath.Join(s.thumbDir(), key[:2], key+".jpg")
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if data, err := os.ReadFile(cache); err == nil {
+		w.Write(data)
+		return nil, nil
+	}
+	data, err := stillThumb(st.File, thumbWidth)
+	if err != nil {
+		return nil, httpError{http.StatusNotFound, err.Error()}
+	}
+	os.MkdirAll(filepath.Dir(cache), 0o755)
+	os.WriteFile(cache, data, 0o644)
+	w.Write(data)
 	return nil, nil
 }
 

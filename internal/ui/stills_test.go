@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -123,7 +124,51 @@ func TestStillsThroughAPI(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "09_OUTPUT", "Stills", "A001_C002_01.00.02.00.png")); err != nil {
 		t.Fatal(err)
 	}
-	// Not a PNG: refused.
+	// A JPEG is filed as a JPEG, under its own name, and served back
+	// with its own type; the list carries a small thumbnail of each.
+	var jpg bytes.Buffer
+	jpeg.Encode(&jpg, img, &jpeg.Options{Quality: 90})
+	req, _ = http.NewRequest("POST", ts.URL+"/api/drives/"+st.Drives[0].ID+"/still?path=Film/01_Original%20footage/Online/A001_C002.mov&tc=01:00:03:00", bytes.NewReader(jpg.Bytes()))
+	req.Header.Set("X-Lumpy-Token", s.token)
+	req.Header.Set("Content-Type", "image/jpeg")
+	res, _ = http.DefaultClient.Do(req)
+	data, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	var asJPEG catalog.Still
+	if res.StatusCode != 200 || decodeJSON(data, &asJPEG) != nil || asJPEG.Format != "jpeg" || asJPEG.Width != 64 {
+		t.Fatalf("jpeg: %d %s", res.StatusCode, data)
+	}
+	if filepath.Base(asJPEG.File) != "A001_C002_01.00.03.00.jpg" {
+		t.Fatalf("jpeg name: %s", asJPEG.File)
+	}
+	for _, kind := range []string{"file", "thumb"} {
+		req, _ = http.NewRequest("GET", ts.URL+"/api/stills/"+strconv.FormatInt(asJPEG.ID, 10)+"/"+kind, nil)
+		req.Header.Set("X-Lumpy-Token", s.token)
+		res, _ = http.DefaultClient.Do(req)
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/jpeg" || len(body) == 0 {
+			t.Fatalf("%s: %d %s", kind, res.StatusCode, res.Header.Get("Content-Type"))
+		}
+	}
+	// A rendered JPEG from the app's temp folder, the same way.
+	os.WriteFile(filepath.Join(tmp, "grab-2.jpg"), jpg.Bytes(), 0o644)
+	req, _ = http.NewRequest("POST", ts.URL+"/api/drives/"+st.Drives[0].ID+"/still?path=Film/01_Original%20footage/Online/A001_C002.mov&tc=01:00:04:00&from="+url.QueryEscape(filepath.Join(tmp, "grab-2.jpg")), nil)
+	req.Header.Set("X-Lumpy-Token", s.token)
+	res, _ = http.DefaultClient.Do(req)
+	data, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	var nativeJPEG catalog.Still
+	if res.StatusCode != 200 || decodeJSON(data, &nativeJPEG) != nil || nativeJPEG.Format != "jpeg" {
+		t.Fatalf("from jpg: %d %s", res.StatusCode, data)
+	}
+	if _, err := os.Stat(filepath.Join(root, "09_OUTPUT", "Stills", "A001_C002_01.00.04.00.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "grab-2.jpg")); err == nil {
+		t.Fatal("temp jpg grab not removed")
+	}
+	// Not a PNG or JPEG: refused.
 	req, _ = http.NewRequest("POST", ts.URL+"/api/drives/"+st.Drives[0].ID+"/still?path=Film/01_Original%20footage/Online/A001_C002.mov", bytes.NewReader([]byte("nope")))
 	req.Header.Set("X-Lumpy-Token", s.token)
 	res, _ = http.DefaultClient.Do(req)

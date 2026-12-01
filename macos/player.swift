@@ -7,6 +7,7 @@
 import AVFoundation
 import AVKit
 import Cocoa
+import ImageIO
 import WebKit
 
 /// The view over the page. Clicks go to the page as play/pause, the
@@ -140,24 +141,38 @@ final class NativePlayer {
     func move(_ body: [String: Any]) { view?.frame = rect(body) }
 
     /// The frame on screen now, rendered by AVFoundation at the clip's
-    /// own size, written as a PNG into a temp folder for the engine to
-    /// file. Done off the main thread; the page gets the file's path.
-    func grab(done: @escaping ([String: Any]) -> Void) {
+    /// own size, written as a PNG or a JPEG (quality 1 to 100) into a
+    /// temp folder for the engine to file. Done off the main thread;
+    /// the page gets the file's path.
+    func grab(format: String, quality: Int, done: @escaping ([String: Any]) -> Void) {
         guard let p = player, let item = p.currentItem else { done(["error": "nothing is playing"]); return }
         let t = p.currentTime()
         let gen = AVAssetImageGenerator(asset: item.asset)
         gen.appliesPreferredTrackTransform = true
         gen.requestedTimeToleranceBefore = .zero
         gen.requestedTimeToleranceAfter = .zero
+        let jpeg = format == "jpeg"
+        let q = Double(min(100, max(1, quality))) / 100
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let cg = try gen.copyCGImage(at: t, actualTime: nil)
-                let rep = NSBitmapImageRep(cgImage: cg)
-                guard let png = rep.representation(using: .png, properties: [:]) else { throw NSError(domain: "Lumpy", code: 1, userInfo: [NSLocalizedDescriptionKey: "could not encode the frame"]) }
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lumpy-stills", isDirectory: true)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let file = dir.appendingPathComponent("grab-\(Int(Date().timeIntervalSince1970 * 1000)).png")
-                try png.write(to: file)
+                let file = dir.appendingPathComponent("grab-\(Int(Date().timeIntervalSince1970 * 1000)).\(jpeg ? "jpg" : "png")")
+                // ImageIO straight from the CGImage: no NSBitmapImageRep
+                // copy in between, and the PNG encoder skips its
+                // per-row filter search, which is most of its time on
+                // an 8K frame.
+                guard let dest = CGImageDestinationCreateWithURL(file as CFURL, (jpeg ? "public.jpeg" : "public.png") as CFString, 1, nil) else {
+                    throw NSError(domain: "Lumpy", code: 1, userInfo: [NSLocalizedDescriptionKey: "could not encode the frame"])
+                }
+                var props: [CFString: Any] = [:]
+                if jpeg { props[kCGImageDestinationLossyCompressionQuality] = q }
+                else { props[kCGImagePropertyPNGDictionary] = [kCGImagePropertyPNGCompressionFilter: IMAGEIO_PNG_FILTER_NONE] }
+                CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+                guard CGImageDestinationFinalize(dest) else {
+                    throw NSError(domain: "Lumpy", code: 1, userInfo: [NSLocalizedDescriptionKey: "could not write the frame"])
+                }
                 DispatchQueue.main.async { done(["file": file.path, "width": cg.width, "height": cg.height, "t": CMTimeGetSeconds(t)]) }
             } catch {
                 DispatchQueue.main.async { done(["error": error.localizedDescription]) }

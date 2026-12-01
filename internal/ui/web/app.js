@@ -2590,7 +2590,7 @@ function playerHTML(stream, m, file, clip) {
       <span class="tc dur" id="pl-dur">${m && m.durationMs ? esc(dur(m.durationMs)) : "—"}</span>
       <span class="speed" id="pl-speed" title="Speed ([ and ])">1×</span>
       <button class="icon-btn" data-pl="mute" title="Mute (M)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6"/></svg></button>
-      ${clip ? `<button class="icon-btn" data-pl="grab" title="Grab a still of this frame, full size">${ICON.camera}</button><button class="btn small stills-btn" data-pl="stills" title="Stills grabbed from this clip" hidden>Stills <b>0</b></button>` : ""}
+      ${clip ? `<button class="icon-btn" data-pl="grab" title="Grab a still of this frame, full size">${ICON.camera}</button><button class="btn small fmt-btn" data-pl="fmt" title="What the camera writes: PNG is lossless, JPEG is a fraction of the size and much quicker. Click to switch; the quality is in Settings → Clips">${stillFormat() === "jpeg" ? "JPG" : "PNG"}</button><button class="btn small stills-btn" data-pl="stills" title="Stills grabbed from this clip" hidden>Stills <b>0</b></button>` : ""}
       ${native && file ? `<button class="icon-btn" data-pl="qt" title="Open in QuickTime Player">${ICON.clapper}</button>` : ""}
       <button class="icon-btn" data-pl="full" title="Fill the screen (F)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     </div><div class="stills" id="pl-stills" hidden></div></div>`;
@@ -2608,15 +2608,16 @@ function htmlBackend(v, muted) {
   B.mute = (on) => { v.muted = on; };
   B.fullscreen = (box) => { if (box.requestFullscreen) box.requestFullscreen(); };
   B.close = () => {};
-  B.grab = async () => {
+  B.grab = async (format, quality) => {
     // A clip that has only just opened may not have decoded a frame yet.
     if (!v.videoWidth) await new Promise((ok) => { const t = setTimeout(ok, 3000); v.addEventListener("loadeddata", () => { clearTimeout(t); ok(); }, { once: true }); });
     if (!v.videoWidth) return { error: "no frame to grab yet" };
     const c = document.createElement("canvas");
     c.width = v.videoWidth; c.height = v.videoHeight;
     c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
-    const blob = await new Promise((ok) => c.toBlob(ok, "image/png"));
-    return blob ? { blob, width: c.width, height: c.height } : { error: "could not read the frame" };
+    const jpeg = format === "jpeg";
+    const blob = await new Promise((ok) => c.toBlob(ok, jpeg ? "image/jpeg" : "image/png", jpeg ? Math.min(1, Math.max(0.01, (quality || 92) / 100)) : undefined));
+    return blob ? { blob, type: jpeg ? "image/jpeg" : "image/png", width: c.width, height: c.height } : { error: "could not read the frame" };
   };
   // Every presented frame ticks the transport where the browser offers
   // that; timeupdate alone is four times a second and looks jumpy.
@@ -2671,7 +2672,7 @@ function nativeBackend(box, slot, muted) {
   B.step = (n) => nativeCall("player.step", { n });
   B.mute = (on) => nativeCall("player.mute", { on });
   B.fullscreen = (box) => { box.classList.toggle("fill"); sendRect(); };
-  B.grab = () => nativeCall("player.grab");
+  B.grab = (format, quality) => nativeCall("player.grab", { format, quality });
   B.close = () => {
     if (B.closed) return;
     B.closed = true;
@@ -2770,12 +2771,23 @@ function wirePlayer(m) {
   show();
 }
 
+// stillFormat and stillQuality are what the camera writes, from the
+// library's preferences (Settings → Clips).
+function stillFormat() { return S.settings && S.settings.prefs && S.settings.prefs.stillFormat === "jpeg" ? "jpeg" : "png"; }
+function stillQuality() { const q = S.settings && S.settings.prefs && +S.settings.prefs.stillQuality; return q >= 1 && q <= 100 ? q : 92; }
 // wireStills is the camera in the transport: grab the frame on screen
-// at the clip's own size as a PNG, send it to Lumpy to file, and keep
-// the clip's grabs in a drop-down with Show in Finder on each.
+// at the clip's own size as a PNG or a JPEG, send it to Lumpy to file,
+// and keep the clip's grabs in a drop-down with Show in Finder on each.
 function wireStills(box, B, atFrame) {
-  const grab = box.querySelector("[data-pl=grab]"), btn = box.querySelector("[data-pl=stills]"), list = box.querySelector("#pl-stills");
+  const grab = box.querySelector("[data-pl=grab]"), btn = box.querySelector("[data-pl=stills]"), list = box.querySelector("#pl-stills"), fmt = box.querySelector("[data-pl=fmt]");
   if (!grab || !btn) return;
+  if (fmt) fmt.onclick = async () => {
+    const next = stillFormat() === "jpeg" ? "png" : "jpeg";
+    fmt.disabled = true;
+    try { S.settings.prefs = await api("/api/prefs", { method: "PUT", body: { stillFormat: next } }); fmt.textContent = stillFormat() === "jpeg" ? "JPG" : "PNG"; }
+    catch (e) { toast(e.message, true); }
+    fmt.disabled = false;
+  };
   const driveId = box.dataset.clipDrive, path = box.dataset.clipPath;
   const q = `path=${encodeURIComponent(path)}`;
   let stills = [];
@@ -2784,7 +2796,7 @@ function wireStills(box, B, atFrame) {
     btn.querySelector("b").textContent = stills.length;
     if (!stills.length) { list.hidden = true; list.innerHTML = ""; return; }
     list.innerHTML = `<div class="stills-head"><b>Stills from this clip</b><span class="hint">${esc(stills[0].file.split("/").slice(0, -1).join("/"))}</span>${native ? `<button class="btn small" data-still-dir="${esc(stills[0].file)}">${ICON.reveal}Show folder</button>` : ""}</div>` +
-      stills.map((st) => `<div class="still-row" data-still="${st.id}"><img src="/api/stills/${st.id}/file?t=${encodeURIComponent(token)}" alt="" loading="lazy"><div class="still-meta"><b>${esc(st.file.split("/").pop())}</b><small>${esc(st.tc || "frame " + st.frame)} · ${st.width}×${st.height}</small></div>${native ? `<button class="icon-btn" data-still-reveal="${esc(st.file)}" title="Show in Finder">${ICON.reveal}</button>` : ""}<button class="icon-btn" data-still-drop="${st.id}" title="Delete this still">${ICON.trash}</button></div>`).join("");
+      stills.map((st) => `<div class="still-row" data-still="${st.id}"><img src="/api/stills/${st.id}/thumb?t=${encodeURIComponent(token)}" alt="" loading="lazy"><div class="still-meta"><b>${esc(st.file.split("/").pop())}</b><small>${esc(st.tc || "frame " + st.frame)} · ${st.width}×${st.height} · ${st.format === "jpeg" ? "JPEG" : "PNG"}</small></div>${native ? `<button class="icon-btn" data-still-reveal="${esc(st.file)}" title="Show in Finder">${ICON.reveal}</button>` : ""}<button class="icon-btn" data-still-drop="${st.id}" title="Delete this still">${ICON.trash}</button></div>`).join("");
     for (const b of list.querySelectorAll("[data-still-reveal]")) b.onclick = (e) => { e.stopPropagation(); nativeCall("reveal", { path: b.dataset.stillReveal }); };
     for (const b of list.querySelectorAll("[data-still-dir]")) b.onclick = (e) => { e.stopPropagation(); nativeCall("reveal", { path: b.dataset.stillDir }); };
     for (const b of list.querySelectorAll("[data-still-drop]")) b.onclick = async (e) => {
@@ -2800,26 +2812,30 @@ function wireStills(box, B, atFrame) {
     const at = atFrame();
     grab.disabled = true;
     try {
-      const g = await B.grab();
+      const g = await B.grab(stillFormat(), stillQuality());
       if (!g || g.error) throw new Error((g && g.error) || "no frame");
       const url = `/api/drives/${encodeURIComponent(driveId)}/still?${q}&tc=${encodeURIComponent(at.tc)}&frame=${at.frame}`;
       // The app renders the frame itself into a temp file and the engine
       // files it; the page's own player hands over the PNG it drew.
       const res = g.file
         ? await fetch(url + `&from=${encodeURIComponent(g.file)}`, { method: "POST", headers: { "X-Lumpy-Token": token } })
-        : await fetch(url, { method: "POST", headers: { "X-Lumpy-Token": token, "Content-Type": "image/png" }, body: g.blob });
+        : await fetch(url, { method: "POST", headers: { "X-Lumpy-Token": token, "Content-Type": g.type || "image/png" }, body: g.blob });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error((data && data.error) || res.statusText);
       stills.unshift(data);
       draw();
       list.hidden = false;
       toast(`Still saved: ${data.file.split("/").pop()} (${data.width}×${data.height})`);
+      renderStillFormat();
     } catch (e) { toast("Still not saved: " + e.message, true); }
     grab.disabled = false;
   };
   load();
 }
 // fileNav opens the previous or next clip in the order the Clips list shows.
+// renderStillFormat keeps an open player's PNG/JPG switch in step with
+// the preference.
+function renderStillFormat() { for (const b of document.querySelectorAll("[data-pl=fmt]")) b.textContent = stillFormat() === "jpeg" ? "JPG" : "PNG"; }
 function fileNav(dir) {
   if (!S.file) return;
   const list = S.mediaOrder || [], i = list.findIndex((x) => x.driveId === S.file.driveId && x.path === S.file.path);
@@ -2949,6 +2965,15 @@ async function openSettings(focus) {
           ${hiddenDrives.length ? `<p class="hint" style="margin:12px 0 6px;color:var(--text-2);font-weight:550">Never logged</p><div class="checks">${hiddenDrives.map((d) => `<label><span class="dot" style="background:${d.connected ? "var(--ok)" : "var(--muted)"}"></span>${esc(d.title)}<span class="hint">${esc(d.name !== d.title ? d.name : "")}</span><button class="btn small" data-unhide="${esc(d.id)}" style="margin-left:auto">Log again</button></label>`).join("")}</div>` : ""}
         </div></div>
 
+      <div class="sec"><div class="sec-title">${ICON.clapper}Clips</div>
+        <div class="box">
+          <div class="fields">
+            <div class="field"><label>Stills from the player <span class="hint">· the camera in the transport grabs the frame on screen at the clip's own size</span></label>
+              <div style="display:flex;gap:10px;align-items:center;margin-top:7px;flex-wrap:wrap"><div class="seg">${[["png", "PNG"], ["jpeg", "JPEG"]].map(([v, l]) => `<button data-pref-pick="stillFormat" data-value="${v}" class="${(pf.stillFormat || "png") === v ? "on" : ""}">${l}</button>`).join("")}</div>
+              <label class="select"><select class="plain" data-pref="stillQuality" ${(pf.stillFormat || "png") === "jpeg" ? "" : "disabled"}>${[[100, "JPEG quality: best"], [92, "JPEG quality: high"], [85, "JPEG quality: good"], [75, "JPEG quality: smaller"]].map(([v, l]) => `<option value="${v}" ${+(pf.stillQuality || 92) === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
+              <span class="hint">PNG is lossless and big: an 8K frame is 60 to 100 MB and takes a few seconds to write. JPEG at high quality is a tenth of that and near-instant. The PNG/JPG switch next to the camera changes the same setting.</span></div>
+          </div></div></div>
+
       <div class="sec"><div class="sec-title">${ICON.bell}Notifications</div>
         <div class="box">
           <div class="fields">
@@ -3033,6 +3058,11 @@ async function openSettings(focus) {
     if (applyAppearance() && S.state) { render(); openSettings(); }
   };
   // Preferences save as they change.
+  for (const b of document.querySelectorAll("[data-pref-pick]")) b.onclick = async () => {
+    const body = {}; body[b.dataset.prefPick] = b.dataset.value;
+    try { S.settings.prefs = await api("/api/prefs", { method: "PUT", body }); openSettings(); renderStillFormat(); }
+    catch (e) { toast(e.message, true); }
+  };
   for (const el of document.querySelectorAll("[data-pref]")) el.onchange = async () => {
     const body = {}; body[el.dataset.pref] = el.type === "checkbox" ? el.checked : el.tagName === "SELECT" ? +el.value : el.value;
     try { S.settings.prefs = await api("/api/prefs", { method: "PUT", body }); if (el.dataset.pref === "exclude") el.value = S.settings.prefs.exclude; loadState(); }

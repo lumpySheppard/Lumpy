@@ -255,6 +255,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/drives/{id}/still", s.grabStill)
 	api("GET /api/drives/{id}/stills", s.clipStills)
 	api("GET /api/stills/{id}/file", s.stillFile)
+	api("GET /api/stills/{id}/thumb", s.stillThumbnail)
 	api("DELETE /api/stills/{id}", s.dropStill)
 	api("POST /api/drives/{id}/health", s.health)
 	api("POST /api/drives/{id}/eject", s.eject)

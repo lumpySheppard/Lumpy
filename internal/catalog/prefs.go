@@ -39,11 +39,15 @@ type Prefs struct {
 	KeepAwake        bool `json:"keepAwake"`
 	KeepAwakeMinutes int  `json:"keepAwakeMinutes"`
 	KeepMacAwake     bool `json:"keepMacAwake"`
+	// StillFormat is what the player's camera writes, "png" or "jpeg";
+	// StillQuality is the JPEG quality, 1 to 100.
+	StillFormat  string `json:"stillFormat"`
+	StillQuality int    `json:"stillQuality"`
 }
 
 // DefaultPrefs are a fresh library's preferences.
 func DefaultPrefs() Prefs {
-	return Prefs{HideInternal: true, HideImages: true, AutoLog: true, AutoMetadata: true, Notify: true, KeepAwakeMinutes: 5}
+	return Prefs{HideInternal: true, HideImages: true, AutoLog: true, AutoMetadata: true, Notify: true, KeepAwakeMinutes: 5, StillFormat: "png", StillQuality: 92}
 }
 
 // Prefs reads the preferences.
@@ -61,6 +65,12 @@ func (db *DB) SavePrefs(p Prefs) error {
 		p.RescanMinutes = 0
 	}
 	p.Exclude = strings.Join(p.ExcludeList(), ", ")
+	if p.StillFormat != "jpeg" {
+		p.StillFormat = "png"
+	}
+	if p.StillQuality < 1 || p.StillQuality > 100 {
+		p.StillQuality = 92
+	}
 	b, _ := json.Marshal(p)
 	return db.SetSetting("prefs", string(b))
 }
