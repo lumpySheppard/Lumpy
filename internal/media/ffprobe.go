@@ -23,6 +23,9 @@ func SetFFprobe(p string) {
 	ffPath = p
 }
 
+// FFprobePath is where ffprobe is, or "" when it is not installed.
+func FFprobePath() string { return ffprobePath() }
+
 func ffprobePath() string {
 	if ffPath != "" {
 		return ffPath

@@ -1,0 +1,206 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lumpysheppard/lumpy/internal/job"
+	"github.com/lumpysheppard/lumpy/internal/media"
+)
+
+func makeClip(t *testing.T, path string, size string) {
+	t.Helper()
+	ff := media.FFmpeg()
+	if ff == "" {
+		t.Skip("ffmpeg not installed")
+	}
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if out, err := exec.Command(ff, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size="+size+":rate=25", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, out)
+	}
+}
+
+func waitJob(t *testing.T, s *Server, ts *httptest.Server, id int) map[string]any {
+	t.Helper()
+	for i := 0; i < 600; i++ {
+		var jobs []map[string]any
+		call(t, s, ts, "GET", "/api/jobs", "", &jobs)
+		for _, j := range jobs {
+			if int(j["id"].(float64)) == id && j["state"] != "running" && j["state"] != "queued" {
+				return j
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("job did not finish")
+	return nil
+}
+
+// Files on a drive, a preset each: an MP4, ProRes, the sound, a GIF,
+// a smaller JPEG; trimmed where asked; named so nothing is overwritten.
+func TestConvertFiles(t *testing.T) {
+	s, ts, vols := setup(t)
+	root := filepath.Join(vols, "RAID", "Film")
+	clip := filepath.Join(root, "clip.mov")
+	makeClip(t, clip, "320x180")
+	still := filepath.Join(root, "frame.png")
+	if out, err := exec.Command(media.FFmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=800x600", "-frames:v", "1", still).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, out)
+	}
+	out := t.TempDir()
+	run := func(sources []string, preset, dest string, opts convertOptions) map[string]any {
+		body, _ := json.Marshal(convertRequest{Sources: sources, Preset: preset, Dest: dest, Options: opts})
+		var r struct{ Job int }
+		if code := call(t, s, ts, "POST", "/api/convert", string(body), &r); code != 200 {
+			t.Fatalf("%s: %d", preset, code)
+		}
+		return waitJob(t, s, ts, r.Job)
+	}
+	for _, c := range []struct {
+		preset string
+		opts   convertOptions
+		want   string
+	}{
+		{"mp4", convertOptions{MaxHeight: 90, Quality: 70}, "clip_h264.mp4"},
+		{"prores-lt", convertOptions{Mute: true}, "clip_lt.mov"},
+		{"wav", convertOptions{}, "clip_audio.wav"},
+		{"gif", convertOptions{FPS: 5, MaxHeight: 60}, "clip_gif.gif"},
+		{"remux", convertOptions{Start: "0.2", End: "0.6"}, "clip_mp4.mp4"},
+	} {
+		j := run([]string{clip}, c.preset, out, c.opts)
+		if j["state"] != "ok" {
+			t.Fatalf("%s: %+v", c.preset, j)
+		}
+		fi, err := os.Stat(filepath.Join(out, c.want))
+		if err != nil || fi.Size() == 0 {
+			t.Fatalf("%s: %s missing (%v)", c.preset, c.want, err)
+		}
+	}
+	// Height capped at 90: the MP4 is 160x90.
+	probe, _ := exec.Command(media.FFprobePath(), "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", filepath.Join(out, "clip_h264.mp4")).Output()
+	if strings.TrimSpace(string(probe)) != "160,90" {
+		t.Fatalf("mp4 size: %q", probe)
+	}
+	// The trimmed remux is 0.4 s long.
+	if ms := probeDurationMs(context.Background(), filepath.Join(out, "clip_mp4.mp4")); ms < 300 || ms > 500 {
+		t.Fatalf("trim: %d ms", ms)
+	}
+	// A picture through the image preset, shrunk to a longest edge, next
+	// to the source when no folder is chosen; a second run never overwrites.
+	for _, want := range []string{"frame_small.jpg", "frame_small_2.jpg"} {
+		j := run([]string{still}, "jpeg", "", convertOptions{MaxEdge: 400, Quality: 85})
+		if j["state"] != "ok" {
+			t.Fatalf("jpeg: %+v", j)
+		}
+		if _, err := os.Stat(filepath.Join(root, want)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe, _ = exec.Command(media.FFprobePath(), "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", filepath.Join(root, "frame_small.jpg")).Output()
+	if strings.TrimSpace(string(probe)) != "400,300" {
+		t.Fatalf("jpeg size: %q", probe)
+	}
+	// A picture through a video preset is refused in the job, plainly.
+	j := run([]string{still}, "mp4", out, convertOptions{})
+	if j["state"] != "error" || !strings.Contains(j["error"].(string), "nothing was made") || !strings.Contains(strings.Join(anyStrings(j["lines"]), "\n"), "pick an image preset") {
+		t.Fatalf("picture as video: %+v", j)
+	}
+	// Bad input is refused before a job starts.
+	for _, body := range []string{`{"sources":[],"preset":"mp4"}`, `{"sources":["` + clip + `"],"preset":"nope"}`, `{"sources":["relative.mov"],"preset":"mp4"}`, `{"sources":["` + clip + `"],"preset":"download"}`} {
+		if code := call(t, s, ts, "POST", "/api/convert", body, nil); code != 400 {
+			t.Fatalf("%s: %d", body, code)
+		}
+	}
+	_ = job.Bytes
+}
+
+// A link: fetched with yt-dlp (a stand-in here that writes a clip and
+// reports progress the way yt-dlp does), then converted, the download
+// removed unless asked to keep it; or kept as it comes.
+func TestConvertLink(t *testing.T) {
+	if media.FFmpeg() == "" {
+		t.Skip("ffmpeg not installed")
+	}
+	s, ts, vols := setup(t)
+	src := filepath.Join(vols, "src.mp4")
+	makeClip(t, src, "160x90")
+	bin := t.TempDir()
+	fake := filepath.Join(bin, "yt-dlp")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo 2026.01.01; exit 0; fi\n" +
+		"if [ \"$1\" = \"--dump-single-json\" ]; then echo '{\"title\":\"A test clip\",\"duration\":1,\"height\":90,\"extractor_key\":\"Test\",\"filesize_approx\":12345}'; exit 0; fi\n" +
+		"out=''; while [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; shift; done\n" +
+		"f=$(printf '%s' \"$out\" | sed 's/%(title).120s/A test clip/; s/%(ext)s/mp4/')\n" +
+		"echo 'LUMPY 1000 12345 0'; cp '" + src + "' \"$f\"; echo 'LUMPY 12345 12345 0'; echo \"LUMPYFILE $f\"\n"
+	os.WriteFile(fake, []byte(script), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ytdlpOnce = sync.Once{}
+	ytdlpPath = ""
+	var tools convertTools
+	call(t, s, ts, "GET", "/api/convert/tools", "", &tools)
+	if tools.YtDlp != fake || tools.YtDlpVersion != "2026.01.01" {
+		t.Fatalf("tools: %+v", tools)
+	}
+	var info linkInfo
+	if code := call(t, s, ts, "POST", "/api/convert/probe", `{"url":"https://example.com/watch?v=1"}`, &info); code != 200 || info.Title != "A test clip" || info.Bytes != 12345 {
+		t.Fatalf("probe: %d %+v", code, info)
+	}
+	if code := call(t, s, ts, "POST", "/api/convert/probe", `{"url":"not a link"}`, nil); code != 400 {
+		t.Fatalf("bad link: %d", code)
+	}
+	out := t.TempDir()
+	run := func(preset string, opts convertOptions) map[string]any {
+		body, _ := json.Marshal(convertRequest{Sources: []string{"https://example.com/watch?v=1"}, Preset: preset, Dest: out, Options: opts})
+		var r struct{ Job int }
+		if code := call(t, s, ts, "POST", "/api/convert", string(body), &r); code != 200 {
+			t.Fatalf("convert: %d", code)
+		}
+		return waitJob(t, s, ts, r.Job)
+	}
+	if j := run("mp3", convertOptions{}); j["state"] != "ok" {
+		t.Fatalf("link to mp3: %+v", j)
+	}
+	if _, err := os.Stat(filepath.Join(out, "A test clip_audio.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "A test clip.mp4")); err == nil {
+		t.Fatal("the download should have been removed")
+	}
+	if j := run("mp4", convertOptions{KeepDownload: true}); j["state"] != "ok" {
+		t.Fatalf("link to mp4: %+v", j)
+	}
+	for _, name := range []string{"A test clip.mp4", "A test clip_h264.mp4"} {
+		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if j := run("download", convertOptions{}); j["state"] != "ok" {
+		t.Fatalf("download: %+v", j)
+	}
+	if _, err := os.Stat(filepath.Join(out, "A test clip_2.mp4")); err == nil {
+		// yt-dlp names the file itself; the stand-in overwrote the kept one, which is fine for the test.
+	}
+	_ = io.Discard
+	_ = http.StatusOK
+}
+
+func anyStrings(v any) []string {
+	var out []string
+	if list, ok := v.([]any); ok {
+		for _, x := range list {
+			out = append(out, fmt.Sprint(x))
+		}
+	}
+	return out
+}

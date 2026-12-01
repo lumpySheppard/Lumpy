@@ -322,6 +322,28 @@ which cards are safe to format, the files still without two verified
 copies, every file's xxh64 checksum, and the day's checks and scans.
 It prints cleanly and is what a producer or an insurer asks for.
 
+### Convert: ffmpeg and yt-dlp behind one page
+
+The **Convert** tab turns files from any drive, or links, into what
+you need, with ffmpeg doing the work. Add files (a file picker in the
+app, or a full path), or paste a link from YouTube, Vimeo and most
+other sites: the link is fetched with yt-dlp first, best picture and
+sound merged into an MP4, and then treated like any other file, so
+every preset applies to it. Pick what to make: an **MP4** in H.264 for
+review links and phones, a **small MP4** for email, **H.265**, **ProRes**
+422 Proxy, LT, 422 or HQ for the edit, a **repackage** into MP4 with no
+re-encode, a looping **GIF**; the sound alone as **WAV**, **MP3** or
+**AAC**; a picture as a smaller **JPEG**, **WebP** or **PNG**; or keep
+the download as it comes. Under the presets: a size cap (up to 1080p,
+a longest edge for pictures), a frame rate, a quality slider, a trim
+from one time to another, mute, and whether to keep a link's download
+beside the converted file. Results go next to the source or into a
+folder of your choosing, named after the source with the preset added
+(`clip_h264.mp4`, `frame_small.jpg`), never overwriting anything. Each
+batch is a job in the Activity list with progress in media time, a log
+of the exact ffmpeg command, Cancel, and Run again. When ffmpeg or
+yt-dlp is missing, the tab says so and gives the `brew install` line.
+
 ### Stills and raws without Resolve
 
 Previews (the Filmstrip, a clip's details, duplicates in Space) are

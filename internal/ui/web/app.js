@@ -110,6 +110,8 @@ const ICON = {
   globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
   clapper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9h18v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9zM3 9l1.5-5L20 6.5 18.5 9M8 4.5L10 8M13 5l2 3.5"/></svg>',
   reveal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
+  wand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20l10-10M14 4l1 2M19 9l2 1M17 3l-1 3M20 6l-3 1M12 6l1.5 1.5"/></svg>',
+  download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M4 19h16"/></svg>',
   target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>',
 };
 const COLORS = { purple: "#a855f7", blue: "#3b82f6", green: "#34c759", yellow: "#f5b400", orange: "#f08a24", red: "#ff453a", pink: "#ec4899", teal: "#14b8a6", gray: "#8e8e93" };
@@ -146,6 +148,7 @@ const S = {
   projects: null, // the list with health, fetched on the Projects tab
   selecting: false,
   selected: new Set(),
+  convert: { sources: [], preset: localGet("convert.preset", "mp4"), dest: localGet("convert.dest", ""), link: "", path: "", opts: { maxHeight: 0, maxEdge: 0, fps: 0, start: "", end: "", quality: 80, mute: false, keepDownload: false } },
   offload: { source: "", dests: [""], name: "", sourceCheck: true, proxies: localGet("offload.proxies", "0") === "1", proxyScale: localGet("offload.proxyScale", "half") },
   media: { project: "", drive: "", kind: "", format: "", codec: "", rate: "", qc: "", q: "" },
   mediaSort: localGet("mediaSort", "name"),
@@ -169,7 +172,7 @@ async function loadState() {
     // summaries are done, a moment later.
     if (S.state.summarising) { clearTimeout(S.sumTimer); S.sumTimer = setTimeout(loadState, 1500); }
     // The offload form keeps what's being typed; only the counts refresh.
-    if (!first && (S.tab === "offload" || S.tab === "media" || S.tab === "space")) { renderCounts(); if (S.tab === "space") spaceTick(); }
+    if (!first && (S.tab === "offload" || S.tab === "media" || S.tab === "space" || S.tab === "convert")) { renderCounts(); if (S.tab === "space") spaceTick(); }
     else if (!first && S.tab === "projects") {
       renderCounts();
       // The page is left alone while its master print is in use:
@@ -208,6 +211,7 @@ async function loadJobs() {
     }
     if (S.tab === "offload") $(".offload")?.classList.toggle("busy", running > 0);
     if (S.tab === "offload") renderJobsInto($("#offload-jobs"), S.jobs.filter((j) => j.kind === "offload"), "No offloads yet.");
+    if (S.tab === "convert") renderJobsInto($("#convert-jobs"), S.jobs.filter((j) => j.kind === "convert"), "Nothing converted yet.");
     if (!$("#activity-pop").hidden) renderJobsInto($("#activity-jobs"), S.jobs, "Nothing has run yet. Offloads, drive checks and rescans show their progress here.");
   } catch {}
 }
@@ -496,6 +500,8 @@ const PXI = {
   play: ["............", "...#........", "...##.......", "...###......", "...####.....", "...#####....", "...#####....", "...####.....", "...###......", "...##.......", "...#........", "............"],
   globe: ["................", ".....######.....", "....#..#...#....", "...#...#....#...", "..#....#.....#..", "..############..", "..#....#.....#..", "..#....#.....#..", "..############..", "..#....#.....#..", "...#...#....#...", "....#..#...#....", ".....######.....", "................", "................", "................"],
   clapper: ["................", ".#############..", ".#.#.#.#.#.#.#..", ".##.#.#.#.#.##..", ".#############..", ".#...........#..", ".#...........#..", ".#...........#..", ".#...........#..", ".#...........#..", ".#...........#..", ".#############..", "................", "................", "................", "................"],
+  wand: ["................", "............#...", "...........#.#..", "..........#...#.", ".........#...#..", "........#...#...", ".......#...#....", "......#...#.....", ".....#...#......", "....#...#.......", "...#...#........", "..#...#.........", ".#...#..........", "#.###...........", "................", "................"],
+  download: ["................", ".......##.......", ".......##.......", ".......##.......", ".......##.......", "....##.##.##....", ".....##.####....", "......####......", ".......##.......", "................", ".##..........##.", ".##..........##.", ".##############.", "................", "................", "................"],
   target: ["................", ".......#........", ".....#####......", "....#..#..#.....", "...#...#...#....", "...#...#...#....", ".#######.####...", "...#...#...#....", "...#...#...#....", "....#..#..#.....", ".....#####......", ".......#........", "................", "................", "................", "................"],
   reveal: ["................", ".###########....", ".#.........#....", ".#..##..##.#....", ".#.........#....", ".#.#.....#.#....", ".#..#####..#....", ".#.........#....", ".###########....", ".#.........#....", ".#.........#....", ".###########....", "...#.....#......", "..###...###.....", "................", "................"],
 };
@@ -665,6 +671,7 @@ function render() {
   if (S.tab === "map") return renderMap();
   if (S.tab === "offload") return renderOffload();
   if (S.tab === "space") return renderSpace();
+  if (S.tab === "convert") return renderConvert();
   if (S.tab === "projects") return renderProjects();
   if (S.tab === "media") return renderMedia();
   main.innerHTML = (S.tab === "connected" ? renderConnected() : renderLogged()) + selectionBar();
@@ -2200,9 +2207,17 @@ function updateJob(el, j) {
   if (actions.dataset.cancel !== wantCancel) {
     actions.dataset.cancel = wantCancel;
     actions.innerHTML = running || queued ? `<button class="btn small" data-cancel="${j.id}">${ICON.x}Cancel</button>`
-      : j.params ? `<button class="btn small" title="Fill the offload form with this job's source and destinations">${ICON.refresh}Run again</button>` : "";
+      : j.params ? `<button class="btn small" title="${j.kind === "convert" ? "Fill the Convert form with this job's sources and settings" : "Fill the offload form with this job's source and destinations"}">${ICON.refresh}Run again</button>` : "";
     const b = actions.querySelector("button");
     if (b && (running || queued)) b.onclick = async () => { try { await api(`/api/jobs/${j.id}/cancel`, { method: "POST" }); } catch (e) { toast(e.message, true); } };
+    else if (b && j.kind === "convert") b.onclick = () => {
+      // The same sources, preset and options back in the Convert form.
+      const pr = j.params || {};
+      S.convert = { ...S.convert, sources: (pr.sources || []).map((src) => ({ src, name: /^https?:\/\//i.test(src) ? src : src.split("/").pop(), link: /^https?:\/\//i.test(src) })), preset: pr.preset || S.convert.preset, dest: pr.dest || "", opts: { ...S.convert.opts, ...(pr.options || {}) } };
+      toggleActivity(false);
+      S.tab = "convert"; S.project = null; localSet("tab", S.tab); render();
+      toast("Convert form filled in from that job. Check it and press Convert.");
+    };
     else if (b) b.onclick = () => {
       // Same source, same destinations: a disconnected card or a
       // cancelled run is picked up where it stopped.
@@ -2226,8 +2241,11 @@ function updateJob(el, j) {
     const pct = p && p.total ? Math.min(100, (p.done / p.total) * 100) : 0;
     prog.querySelector(".bar > i").style.width = pct.toFixed(1) + "%";
     const eta = p && p.rate > 0 && p.total > p.done ? duration((p.total - p.done) / p.rate) + " left" : "";
+    const ms = p && p.unit === "ms";
+    const amount = ms ? `${duration(p.done / 1000) || "0s"} of ${duration(p.total / 1000) || "?"}` : p ? `${bytes(p.done)} of ${bytes(p.total)}` : "";
+    const speed = ms ? `${(p.rate / 1000).toFixed(1)}× real time` : p ? `${bytes(p.rate)}/s` : "";
     prog.querySelector(".job-stats").innerHTML = p
-      ? `<span><b>${esc(p.label)}</b></span><span>${bytes(p.done)} of ${bytes(p.total)}</span><span>${pct.toFixed(0)}%</span><span>${bytes(p.rate)}/s</span><span>${eta}</span>${j.failures ? `<span style="color:var(--bad)">${j.failures} problem(s)</span>` : ""}`
+      ? `<span><b>${esc(p.label)}</b></span><span>${amount}</span><span>${pct.toFixed(0)}%</span><span>${speed}</span><span>${eta}</span>${j.failures ? `<span style="color:var(--bad)">${j.failures} problem(s)</span>` : ""}`
       : "<span>Preparing…</span>";
     prog.querySelector(".job-current").textContent = p && p.current ? p.current : "";
   }
@@ -2282,6 +2300,142 @@ function renderJobsInto(box, list, emptyText) {
     updateJob(el, j);
     prev = el;
   }
+}
+
+
+// ---------- convert: ffmpeg and yt-dlp behind one page ----------
+// Sources are files from any drive or links; a preset says what to
+// make; the result lands next to the source or in a chosen folder.
+const CV = { presets: null, tools: null, probing: 0 };
+async function renderConvert() {
+  const main = $("#main");
+  const c = S.convert;
+  if (!CV.presets || !CV.tools) {
+    main.innerHTML = loadingGlyph("Checking ffmpeg and yt-dlp…");
+    try { [CV.presets, CV.tools] = await Promise.all([api("/api/convert/presets"), api("/api/convert/tools")]); } catch (e) { toast(e.message, true); return; }
+    if (S.tab !== "convert") return;
+  }
+  const preset = CV.presets.find((p) => p.id === c.preset) || CV.presets[0];
+  c.preset = preset.id;
+  const groups = ["Video", "Audio", "Image", "Link"];
+  const hasLink = c.sources.some((x) => x.link), hasFile = c.sources.some((x) => !x.link);
+  const images = c.sources.filter((x) => !x.link && isImageName(x.name)).length;
+  const o = c.opts;
+  const sizes = [[0, "Original size"], [2160, "Up to 2160p (4K)"], [1080, "Up to 1080p"], [720, "Up to 720p"], [480, "Up to 480p"]];
+  const edges = [[0, "Original size"], [4000, "Longest edge 4000 px"], [2500, "Longest edge 2500 px"], [1600, "Longest edge 1600 px"], [1200, "Longest edge 1200 px"], [800, "Longest edge 800 px"]];
+  const fpss = [[0, "Same frame rate"], [23.976, "23.976 fps"], [24, "24 fps"], [25, "25 fps"], [29.97, "29.97 fps"], [30, "30 fps"], [50, "50 fps"], [60, "60 fps"]];
+  const kind = preset.kind;
+  const missing = [];
+  if (!CV.tools.ffmpeg) missing.push("<b>ffmpeg</b> does the converting");
+  if (!CV.tools.ytdlp) missing.push("<b>yt-dlp</b> fetches links");
+  main.innerHTML = `<div class="convert">
+    ${missing.length ? `<div class="alert warn"><b>Not installed yet:</b> ${missing.join("; ")}. In Terminal: <code>brew install ${[!CV.tools.ffmpeg && "ffmpeg", !CV.tools.ytdlp && "yt-dlp"].filter(Boolean).join(" ")}</code>, then come back to this tab.</div>` : ""}
+    <section class="panel">
+      <h2>${ICON.wand}Convert</h2>
+      <p class="hint">Files from any drive, or a link from YouTube, Vimeo and most other sites. ffmpeg does the work; a link is fetched with yt-dlp first and then treated like any other file, so every preset applies to it.${CV.tools.ffmpegVersion ? ` <span class="mono">ffmpeg ${esc(CV.tools.ffmpegVersion)}</span>` : ""}${CV.tools.ytdlpVersion ? ` <span class="mono">· yt-dlp ${esc(CV.tools.ytdlpVersion)}</span>` : ""}</p>
+
+      <div class="cv-sec"><div class="cv-title">Sources <span class="count">${c.sources.length || ""}</span></div>
+        <div class="cv-sources" id="cv-sources">${c.sources.length ? c.sources.map((x, i) => `<div class="cv-src ${x.link ? "link" : ""}">
+          ${x.link ? (x.info && x.info.thumbnail ? `<img class="cv-thumb" src="${esc(x.info.thumbnail)}" alt="">` : `<span class="cv-ico">${ICON.globe}</span>`) : `<span class="cv-ico">${isImageName(x.name) ? ICON.image || ICON.film : ICON.film}</span>`}
+          <div class="cv-meta"><b>${esc(x.info && x.info.title ? x.info.title : x.name)}</b><small>${x.link ? esc(x.src) + (x.info ? ` · ${[x.info.site, x.info.duration ? duration(x.info.duration) : "", x.info.height ? x.info.height + "p" : "", x.info.bytes ? bytes(x.info.bytes) : ""].filter(Boolean).join(" · ")}` : x.probing ? " · reading…" : "") : esc(x.src)}</small></div>
+          <button class="icon-btn" data-cv-drop="${i}" title="Remove">${ICON.x}</button></div>`).join("") : `<div class="cv-empty">${ICON.film}<span>No sources yet. Add files, or paste a link.</span></div>`}</div>
+        <div class="cv-add">
+          ${native ? `<button class="btn" id="cv-pick">${ICON.folder}Add files…</button>` : ""}
+          <div class="cv-field"><input class="path-input" id="cv-path" placeholder="${native ? "…or a file's full path" : "A file's full path, e.g. /Volumes/RAID/Film/clip.mov"}" value="${esc(c.path)}" spellcheck="false"><button class="btn small" id="cv-add-path">${ICON.plus}Add</button></div>
+          <div class="cv-field"><input class="path-input" id="cv-link" placeholder="https://www.youtube.com/watch?v=…" value="${esc(c.link)}" spellcheck="false" ${CV.tools.ytdlp ? "" : "disabled"}><button class="btn small" id="cv-add-link" ${CV.tools.ytdlp ? "" : "disabled"}>${ICON.plus}Add link</button></div>
+        </div>
+      </div>
+
+      <div class="cv-sec"><div class="cv-title">Make</div>
+        <div class="cv-presets">${groups.map((g) => `<div class="cv-group"><span class="cv-glabel">${g}</span>${CV.presets.filter((p) => p.group === g).map((p) => `<button class="cv-preset ${p.id === preset.id ? "on" : ""}" data-cv-preset="${p.id}" ${p.kind === "download" && !hasLink && c.sources.length ? "disabled" : ""} title="${esc(p.note)}">${esc(p.name)}</button>`).join("")}</div>`).join("")}</div>
+        <p class="hint cv-note">${esc(preset.note)}${kind === "download" ? "" : ` · saved as <span class="mono">name${preset.suffix ? "_" + esc(preset.suffix) : ""}${esc(preset.ext)}</span>`}</p>
+        ${kind === "download" ? "" : `<div class="cv-opts">
+          ${kind === "video" && preset.id !== "remux" ? `<label class="select"><select class="plain" data-cv-opt="maxHeight">${sizes.map(([v, l]) => `<option value="${v}" ${+o.maxHeight === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
+          ${kind === "video" && preset.id !== "remux" ? `<label class="select"><select class="plain" data-cv-opt="fps">${fpss.map(([v, l]) => `<option value="${v}" ${+o.fps === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
+          ${kind === "image" ? `<label class="select"><select class="plain" data-cv-opt="maxEdge">${edges.map(([v, l]) => `<option value="${v}" ${+o.maxEdge === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
+          ${preset.id !== "remux" && preset.id !== "png" && preset.id !== "wav" && preset.id !== "gif" ? `<label class="cv-q" title="Higher is better and bigger">Quality <input type="range" min="30" max="100" step="1" data-cv-opt="quality" value="${o.quality}"><b id="cv-qv">${o.quality}</b></label>` : ""}
+          ${kind !== "image" ? `<span class="cv-trim"><label>Trim</label><input class="path-input" data-cv-opt="start" placeholder="start · 0:00" value="${esc(o.start)}" size="9"><span>to</span><input class="path-input" data-cv-opt="end" placeholder="end" value="${esc(o.end)}" size="9"></span>` : ""}
+          ${kind === "video" ? `<label class="switch">Mute <input type="checkbox" data-cv-opt="mute" ${o.mute ? "checked" : ""}></label>` : ""}
+        </div>`}
+      </div>
+
+      <div class="cv-sec"><div class="cv-title">Save to</div>
+        <div class="cv-dest">
+          <div class="seg"><button data-cv-dest="" class="${c.dest ? "" : "on"}" ${hasLink && !hasFile ? "disabled" : ""}>Next to the source</button><button data-cv-dest="pick" class="${c.dest ? "on" : ""}">A folder</button></div>
+          ${c.dest || (hasLink && !hasFile) ? `<input class="path-input" id="cv-dest" value="${esc(c.dest)}" placeholder="${hasLink ? "~/Downloads/Lumpy unless you choose a folder" : "/Volumes/…"}" spellcheck="false">${native ? `<button class="btn small" id="cv-choose">${ICON.folder}Choose…</button>` : ""}` : ""}
+          ${hasLink && kind !== "download" ? `<label class="switch">Keep the download too <input type="checkbox" data-cv-opt="keepDownload" ${o.keepDownload ? "checked" : ""}></label>` : ""}
+        </div>
+      </div>
+
+      <div class="cv-go"><button class="btn primary" id="cv-go" ${c.sources.length && !c.sources.some((x) => x.probing) ? "" : "disabled"}>${kind === "download" ? ICON.download || ICON.copy : ICON.wand}${kind === "download" ? "Download" : "Convert"}${c.sources.length > 1 ? ` ${c.sources.length} items` : ""}</button>
+        ${images && kind !== "image" ? `<span class="hint warn">${images} of the sources ${images === 1 ? "is a picture" : "are pictures"}; pick an image preset for ${images === 1 ? "it" : "them"}.</span>` : ""}</div>
+    </section>
+    <section class="panel"><h2>${ICON.activity}Conversions</h2><div id="convert-jobs"></div></section>
+  </div>`;
+  wireConvert();
+  renderJobsInto($("#convert-jobs"), S.jobs.filter((j) => j.kind === "convert"), "Nothing converted yet.");
+}
+function isImageName(n) { return /\.(jpe?g|png|webp|tiff?|heic|bmp|gif|dng)$/i.test(n || ""); }
+function wireConvert() {
+  const c = S.convert;
+  const keep = () => { c.path = $("#cv-path") ? $("#cv-path").value : c.path; c.link = $("#cv-link") ? $("#cv-link").value : c.link; };
+  const addFile = (p) => {
+    p = p.trim(); if (!p) return;
+    if (c.sources.some((x) => x.src === p)) { toast("Already in the list"); return; }
+    c.sources.push({ src: p, name: p.split("/").pop(), link: false });
+  };
+  const pick = $("#cv-pick"); if (pick) pick.onclick = async () => {
+    keep();
+    const files = await nativeCall("pickFiles", { message: "Choose the files to convert" });
+    if (!files || !files.length) return;
+    files.forEach(addFile); renderConvert();
+  };
+  $("#cv-add-path").onclick = () => { keep(); const v = $("#cv-path").value; if (!v.trim()) return; addFile(v); c.path = ""; renderConvert(); };
+  $("#cv-path").onkeydown = (e) => { if (e.key === "Enter") $("#cv-add-path").click(); };
+  const addLink = async () => {
+    keep();
+    const v = $("#cv-link").value.trim();
+    if (!v) return;
+    if (!/^https?:\/\//i.test(v)) { toast("A link starts with http:// or https://", true); return; }
+    if (c.sources.some((x) => x.src === v)) { toast("Already in the list"); return; }
+    const row = { src: v, name: v, link: true, probing: true };
+    c.sources.push(row); c.link = ""; renderConvert();
+    try { row.info = await api("/api/convert/probe", { method: "POST", body: { url: v } }); }
+    catch (e) { c.sources = c.sources.filter((x) => x !== row); toast(e.message, true); }
+    row.probing = false;
+    if (S.tab === "convert") renderConvert();
+  };
+  $("#cv-add-link").onclick = addLink;
+  $("#cv-link").onkeydown = (e) => { if (e.key === "Enter") addLink(); };
+  for (const b of document.querySelectorAll("[data-cv-drop]")) b.onclick = () => { keep(); c.sources.splice(+b.dataset.cvDrop, 1); renderConvert(); };
+  for (const b of document.querySelectorAll("[data-cv-preset]")) b.onclick = () => { keep(); c.preset = b.dataset.cvPreset; localSet("convert.preset", c.preset); renderConvert(); };
+  for (const el of document.querySelectorAll("[data-cv-opt]")) {
+    const k = el.dataset.cvOpt;
+    const read = () => { c.opts[k] = el.type === "checkbox" ? el.checked : el.tagName === "SELECT" || el.type === "range" ? +el.value : el.value; if (k === "quality" && $("#cv-qv")) $("#cv-qv").textContent = el.value; };
+    el.oninput = read; el.onchange = read;
+  }
+  for (const b of document.querySelectorAll("[data-cv-dest]")) b.onclick = async () => {
+    keep();
+    if (b.dataset.cvDest === "") { c.dest = ""; localSet("convert.dest", ""); renderConvert(); return; }
+    if (native) { const dir = await nativeCall("pickFolder", { start: c.dest || "" }); if (dir) { c.dest = dir; localSet("convert.dest", dir); } else if (!c.dest) c.dest = " "; }
+    else if (!c.dest) c.dest = " ";
+    renderConvert();
+    const d = $("#cv-dest"); if (d && !d.value.trim()) { d.value = ""; d.focus(); }
+  };
+  const dest = $("#cv-dest"); if (dest) dest.onchange = () => { c.dest = dest.value; localSet("convert.dest", c.dest.trim()); };
+  const choose = $("#cv-choose"); if (choose) choose.onclick = async () => { keep(); const dir = await nativeCall("pickFolder", { start: c.dest.trim() || "" }); if (dir) { c.dest = dir; localSet("convert.dest", dir); renderConvert(); } };
+  $("#cv-go").onclick = async () => {
+    keep();
+    if (dest) c.dest = dest.value;
+    const b = $("#cv-go"); b.disabled = true;
+    try {
+      const r = await api("/api/convert", { method: "POST", body: { sources: c.sources.map((x) => x.src), preset: c.preset, dest: c.dest.trim(), options: c.opts } });
+      toast(`Started · job ${r.job}`);
+      c.sources = [];
+      renderConvert();
+      loadJobs();
+    } catch (e) { toast(e.message, true); b.disabled = false; }
+  };
 }
 
 // ---------- media ----------

@@ -41,6 +41,9 @@ type ProgressState struct {
 	Rate  int64  `json:"rate"` // bytes per second
 	// Current is the file being worked on, when there is one.
 	Current string `json:"current,omitempty"`
+	// Unit is what Done and Total count: bytes unless set to "ms"
+	// (milliseconds of media) or "count".
+	Unit string `json:"unit,omitempty"`
 }
 
 // Now returns the running phase's progress, or nil between phases.
@@ -50,7 +53,7 @@ func (r *Report) Now() *ProgressState {
 		return nil
 	}
 	done := p.done.Load()
-	st := &ProgressState{Label: p.label, Done: done, Total: p.total, Current: p.Current()}
+	st := &ProgressState{Label: p.label, Done: done, Total: p.total, Current: p.Current(), Unit: p.Unit()}
 	if secs := time.Since(p.start).Seconds(); secs > 0 {
 		st.Rate = int64(float64(done) / secs)
 	}
@@ -150,7 +153,21 @@ type Progress struct {
 	mu    *sync.Mutex
 	owner *Report
 	cur   atomic.Value // string
+	unit  atomic.Value // string
 }
+
+// SetUnit says what the counter counts: "ms" for media time, "count"
+// for items; bytes when unset.
+func (p *Progress) SetUnit(u string) { p.unit.Store(u) }
+
+// Unit returns the counter's unit, or "" for bytes.
+func (p *Progress) Unit() string {
+	s, _ := p.unit.Load().(string)
+	return s
+}
+
+// Set puts the counter at n (for phases reported in absolute terms).
+func (p *Progress) Set(n int64) { p.done.Store(n) }
 
 // SetCurrent names the file being worked on.
 func (p *Progress) SetCurrent(name string) { p.cur.Store(name) }
