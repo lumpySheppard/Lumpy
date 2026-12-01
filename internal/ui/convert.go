@@ -43,7 +43,7 @@ type convertPreset struct {
 }
 
 var convertPresets = []convertPreset{
-	{"instagram", "Instagram", "Social", "H.264 High, 1080 wide for the feed or 1080×1920 for reels and stories, BT.709, AAC 192k 48 kHz, colour tags copied from the source so nothing shifts", ".mp4", "video", "ig"},
+	{"instagram", "Instagram", "Social", "H.264 High at 1080p: landscape stays landscape (1920×1080, 1440×1080), a vertical source gives 1080×1920 for reels and stories; AAC 192k 48 kHz; colour tags copied from the source so nothing shifts", ".mp4", "video", "ig"},
 	{"youtube", "YouTube", "Social", "H.264 High at up to 4K, the bitrates YouTube asks for, AAC 320k 48 kHz, colour tags copied from the source", ".mp4", "video", "yt"},
 	{"mp4", "MP4 · H.264", "Video", "Plays anywhere: review links, phones, the web", ".mp4", "video", "h264"},
 	{"mp4-small", "MP4 · small", "Video", "H.264 at 1080p or less, tuned for size: for email and messages", ".mp4", "video", "small"},
@@ -956,8 +956,12 @@ func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, src sourceIn
 				vf = append(vf, fitFilter(1080))
 			}
 		case "instagram":
-			// 1080 wide for landscape and square, 1080×1920 for portrait.
-			vf = append(vf, "scale=w='if(gte(iw\\,ih)\\,min(iw\\,1080)\\,-2)':h='if(gte(iw\\,ih)\\,-2\\,min(ih\\,1920))':flags=lanczos")
+			// The shorter side at 1080: 1920×1080 or 1440×1080 landscape
+			// stays landscape, square is 1080×1080, and only a vertical
+			// source gives 1080×1920.
+			if o.MaxHeight == 0 || o.MaxHeight > 1080 {
+				vf = append(vf, fitFilter(1080))
+			}
 			if fps > 60 {
 				fps = 60
 			}

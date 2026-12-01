@@ -105,7 +105,8 @@ func TestConvertFiles(t *testing.T) {
 		t.Fatalf("colour tags: got %q, source %q", got, want)
 	}
 	// A portrait source keeps its shape: the cap is on the shorter side,
-	// so "up to 90" leaves 90×160 and Instagram's own fit leaves it alone.
+	// so "up to 90" leaves 90×160 and Instagram's own fit leaves it alone;
+	// a landscape source stays landscape for Instagram too.
 	portrait := filepath.Join(root, "portrait.mov")
 	makeClip(t, portrait, "180x320")
 	if j := run([]string{portrait}, "mp4", out, convertOptions{MaxHeight: 90, Bitrate: 1}); j["state"] != "ok" {
@@ -123,6 +124,9 @@ func TestConvertFiles(t *testing.T) {
 	}
 	if got := dims(filepath.Join(out, "portrait_ig.mp4")); got != "180,320" {
 		t.Fatalf("portrait instagram: %q", got)
+	}
+	if got := dims(filepath.Join(out, "tagged_ig.mp4")); got != "320,180" {
+		t.Fatalf("landscape instagram: %q", got)
 	}
 	// The probe the page uses for its size estimate.
 	var info sourceInfo

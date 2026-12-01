@@ -332,8 +332,9 @@ or paste a link from YouTube, Vimeo and most other sites: the link is
 fetched with yt-dlp first, best picture and sound merged into an MP4,
 and then treated like any other file, so every preset applies to it.
 
-Presets: **Instagram** (H.264 High, 1080 wide for the feed or
-1080×1920 for reels and stories, AAC 192k at 48 kHz) and **YouTube**
+Presets: **Instagram** (H.264 High at 1080p: landscape stays
+landscape, 1920×1080 or 1440×1080, and only a vertical source gives
+1080×1920 for reels and stories; AAC 192k at 48 kHz) and **YouTube**
 (up to 4K at the bitrates YouTube asks for, AAC 320k); an **MP4** in
 H.264, a **small MP4** for email, **H.265**; **ProRes** 422 Proxy, LT,
 422 or HQ for the edit; a **repackage** into MP4 with no re-encode; a
