@@ -312,6 +312,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/convert/tools", s.convertToolsInfo)
 	api("GET /api/convert/presets", s.convertPresetList)
 	api("POST /api/convert/probe", s.convertProbe)
+	api("POST /api/convert/probe-file", s.convertProbeFile)
 	api("POST /api/convert", s.startConvert)
 	api("GET /api/space/photos", s.spacePhotos)
 	api("GET /api/space/archive", s.spaceArchive)

@@ -148,7 +148,7 @@ const S = {
   projects: null, // the list with health, fetched on the Projects tab
   selecting: false,
   selected: new Set(),
-  convert: { sources: [], preset: localGet("convert.preset", "mp4"), dest: localGet("convert.dest", ""), link: "", path: "", opts: { maxHeight: 0, maxEdge: 0, fps: 0, start: "", end: "", quality: 80, mute: false, keepDownload: false } },
+  convert: { sources: [], preset: localGet("convert.preset", "mp4"), dest: localGet("convert.dest", ""), link: "", path: "", opts: { maxHeight: 0, maxEdge: 0, fps: 0, start: "", end: "", bitrate: 0, quality: 80, smooth: false, mute: false, keepDownload: false } },
   offload: { source: "", dests: [""], name: "", sourceCheck: true, proxies: localGet("offload.proxies", "0") === "1", proxyScale: localGet("offload.proxyScale", "half") },
   media: { project: "", drive: "", kind: "", format: "", codec: "", rate: "", qc: "", q: "" },
   mediaSort: localGet("mediaSort", "name"),
@@ -2317,10 +2317,17 @@ async function renderConvert() {
   }
   const preset = CV.presets.find((p) => p.id === c.preset) || CV.presets[0];
   c.preset = preset.id;
-  const groups = ["Video", "Audio", "Image", "Link"];
+  const groups = ["Social", "Video", "Audio", "Image", "Link"];
+  const o = c.opts;
+  const BITRATE = { instagram: 12, youtube: 16, mp4: 16, "mp4-small": 5, hevc: 10 };
+  const isBitrate = !!BITRATE[preset.id];
+  const mbps = o.bitrate > 0 ? o.bitrate : BITRATE[preset.id] || 0;
+  // The estimate: media seconds across the sources × (video + sound).
+  const secs = c.sources.reduce((a, x) => a + ((x.info && (x.info.duration || x.info.durationMs / 1000)) || 0), 0);
+  const akb = preset.id === "youtube" ? 320 : preset.id === "instagram" ? 192 : preset.id === "mp4-small" ? 128 : 256;
+  const estimate = isBitrate && secs > 0 ? (mbps * 1000 + (o.mute ? 0 : akb)) * 1000 / 8 * secs : 0;
   const hasLink = c.sources.some((x) => x.link), hasFile = c.sources.some((x) => !x.link);
   const images = c.sources.filter((x) => !x.link && isImageName(x.name)).length;
-  const o = c.opts;
   const sizes = [[0, "Original size"], [2160, "Up to 2160p (4K)"], [1080, "Up to 1080p"], [720, "Up to 720p"], [480, "Up to 480p"]];
   const edges = [[0, "Original size"], [4000, "Longest edge 4000 px"], [2500, "Longest edge 2500 px"], [1600, "Longest edge 1600 px"], [1200, "Longest edge 1200 px"], [800, "Longest edge 800 px"]];
   const fpss = [[0, "Same frame rate"], [23.976, "23.976 fps"], [24, "24 fps"], [25, "25 fps"], [29.97, "29.97 fps"], [30, "30 fps"], [50, "50 fps"], [60, "60 fps"]];
@@ -2337,10 +2344,11 @@ async function renderConvert() {
       <div class="cv-sec"><div class="cv-title">Sources <span class="count">${c.sources.length || ""}</span></div>
         <div class="cv-sources" id="cv-sources">${c.sources.length ? c.sources.map((x, i) => `<div class="cv-src ${x.link ? "link" : ""}">
           ${x.link ? (x.info && x.info.thumbnail ? `<img class="cv-thumb" src="${esc(x.info.thumbnail)}" alt="">` : `<span class="cv-ico">${ICON.globe}</span>`) : `<span class="cv-ico">${isImageName(x.name) ? ICON.image || ICON.film : ICON.film}</span>`}
-          <div class="cv-meta"><b>${esc(x.info && x.info.title ? x.info.title : x.name)}</b><small>${x.link ? esc(x.src) + (x.info ? ` · ${[x.info.site, x.info.duration ? duration(x.info.duration) : "", x.info.height ? x.info.height + "p" : "", x.info.bytes ? bytes(x.info.bytes) : ""].filter(Boolean).join(" · ")}` : x.probing ? " · reading…" : "") : esc(x.src)}</small></div>
+          <div class="cv-meta"><b>${esc(x.info && x.info.title ? x.info.title : x.name)}</b><small>${srcMeta(x)}</small></div>
           <button class="icon-btn" data-cv-drop="${i}" title="Remove">${ICON.x}</button></div>`).join("") : `<div class="cv-empty">${ICON.film}<span>No sources yet. Add files, or paste a link.</span></div>`}</div>
         <div class="cv-add">
           ${native ? `<button class="btn" id="cv-pick">${ICON.folder}Add files…</button>` : ""}
+          <button class="btn" id="cv-project" title="Every video in one of a project's folders, such as 09_OUTPUT/Final">${ICON.film}From a project…</button>
           <div class="cv-field"><input class="path-input" id="cv-path" placeholder="${native ? "…or a file's full path" : "A file's full path, e.g. /Volumes/RAID/Film/clip.mov"}" value="${esc(c.path)}" spellcheck="false"><button class="btn small" id="cv-add-path">${ICON.plus}Add</button></div>
           <div class="cv-field"><input class="path-input" id="cv-link" placeholder="https://www.youtube.com/watch?v=…" value="${esc(c.link)}" spellcheck="false" ${CV.tools.ytdlp ? "" : "disabled"}><button class="btn small" id="cv-add-link" ${CV.tools.ytdlp ? "" : "disabled"}>${ICON.plus}Add link</button></div>
         </div>
@@ -2353,10 +2361,13 @@ async function renderConvert() {
           ${kind === "video" && preset.id !== "remux" ? `<label class="select"><select class="plain" data-cv-opt="maxHeight">${sizes.map(([v, l]) => `<option value="${v}" ${+o.maxHeight === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
           ${kind === "video" && preset.id !== "remux" ? `<label class="select"><select class="plain" data-cv-opt="fps">${fpss.map(([v, l]) => `<option value="${v}" ${+o.fps === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
           ${kind === "image" ? `<label class="select"><select class="plain" data-cv-opt="maxEdge">${edges.map(([v, l]) => `<option value="${v}" ${+o.maxEdge === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
-          ${preset.id !== "remux" && preset.id !== "png" && preset.id !== "wav" && preset.id !== "gif" ? `<label class="cv-q" title="Higher is better and bigger">Quality <input type="range" min="30" max="100" step="1" data-cv-opt="quality" value="${o.quality}"><b id="cv-qv">${o.quality}</b></label>` : ""}
+          ${isBitrate ? `<label class="cv-q" title="Video bitrate. Instagram and YouTube re-encode what you upload, so give them more than they will keep: 10 to 15 Mb/s at 1080p is plenty">Bitrate <input type="range" min="1" max="60" step="0.5" data-cv-opt="bitrate" value="${mbps}"><b id="cv-qv">${mbps} Mb/s</b></label>` : ""}
+          ${!isBitrate && preset.id !== "remux" && preset.id !== "png" && preset.id !== "wav" && preset.id !== "gif" && !preset.id.startsWith("prores") ? `<label class="cv-q" title="Higher is better and bigger">Quality <input type="range" min="30" max="100" step="1" data-cv-opt="quality" value="${o.quality}"><b id="cv-qv">${o.quality}</b></label>` : ""}
           ${kind !== "image" ? `<span class="cv-trim"><label>Trim</label><input class="path-input" data-cv-opt="start" placeholder="start · 0:00" value="${esc(o.start)}" size="9"><span>to</span><input class="path-input" data-cv-opt="end" placeholder="end" value="${esc(o.end)}" size="9"></span>` : ""}
           ${kind === "video" ? `<label class="switch">Mute <input type="checkbox" data-cv-opt="mute" ${o.mute ? "checked" : ""}></label>` : ""}
-        </div>`}
+          ${isBitrate ? `<label class="switch" title="On: the encoder is tuned to keep film grain as grain (slower, and grain costs bits). Off: a little smaller, grain turns to mush">Keep film grain <input type="checkbox" data-cv-opt="smooth" data-cv-invert="1" ${o.smooth ? "" : "checked"}></label>` : ""}
+        </div>
+        ${isBitrate ? `<p class="hint cv-est" id="cv-est">${estimate ? `≈ <b>${bytes(estimate)}</b> for ${duration(secs)} of material at ${mbps} Mb/s` : secs ? "" : c.sources.length ? "Reading the sources for a size estimate…" : "Add a source for a size estimate."}${preset.id === "instagram" ? " · colour tags are copied from the source, so what QuickTime shows is what Instagram gets" : ""}</p>` : ""}`}
       </div>
 
       <div class="cv-sec"><div class="cv-title">Save to</div>
@@ -2375,6 +2386,72 @@ async function renderConvert() {
   wireConvert();
   renderJobsInto($("#convert-jobs"), S.jobs.filter((j) => j.kind === "convert"), "Nothing converted yet.");
 }
+// renderConvertEstimate refreshes the size line without redrawing the
+// form (the slider is being dragged).
+function renderConvertEstimate() {
+  const el = $("#cv-est"); if (!el) return;
+  const c = S.convert, preset = (CV.presets || []).find((p) => p.id === c.preset) || {};
+  const BITRATE = { instagram: 12, youtube: 16, mp4: 16, "mp4-small": 5, hevc: 10 };
+  const mbps = c.opts.bitrate > 0 ? c.opts.bitrate : BITRATE[preset.id] || 0;
+  const secs = c.sources.reduce((a, x) => a + ((x.info && (x.info.duration || x.info.durationMs / 1000)) || 0), 0);
+  const akb = preset.id === "youtube" ? 320 : preset.id === "instagram" ? 192 : preset.id === "mp4-small" ? 128 : 256;
+  const est = secs > 0 ? (mbps * 1000 + (c.opts.mute ? 0 : akb)) * 1000 / 8 * secs : 0;
+  el.innerHTML = (est ? `≈ <b>${bytes(est)}</b> for ${duration(secs)} of material at ${mbps} Mb/s` : "") + (preset.id === "instagram" ? " · colour tags are copied from the source, so what QuickTime shows is what Instagram gets" : "");
+}
+// convertFromProject lists a project's videos, folder by folder, so a
+// whole 09_OUTPUT/Final can go in at once.
+async function convertFromProject(addFile) {
+  const projects = (S.state.projects || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+  if (!projects.length) { toast("No projects yet"); return; }
+  let pid = S.convertProject || projects[0].id, folder = "", rows = [];
+  const close = () => { $("#sheet").hidden = true; $("#scrim").hidden = true; };
+  const load = async () => {
+    rows = [];
+    try { rows = (await api(`/api/media?project=${encodeURIComponent(pid)}&kind=video`)).files || []; } catch (e) { toast(e.message, true); }
+    rows = rows.filter((f) => { const d = driveOf(f.driveId); return d && d.connected; });
+    draw();
+  };
+  const draw = () => {
+    const folders = {};
+    for (const f of rows) { const parts = f.path.split("/"); const k = parts.slice(0, Math.min(parts.length - 1, 3)).join("/"); folders[k] = (folders[k] || 0) + 1; }
+    const keys = Object.keys(folders).sort();
+    if (folder && !folders[folder]) folder = "";
+    const shown = rows.filter((f) => !folder || f.path.startsWith(folder + "/") || f.path === folder);
+    openSheet(`<div class="sheet-head"><span class="n-tag">${ICON.film}</span><div><h2>Videos from a project</h2><div class="sub">Plugged-in drives only · tick what to convert</div></div><div class="actions"><button class="icon-btn" id="cvp-close" title="Close">${ICON.x}</button></div></div>
+      <div class="sheet-body">
+        <div class="form-row"><label>Project</label><label class="select"><select class="plain" id="cvp-project">${projects.map((p) => `<option value="${p.id}" ${p.id === pid ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label></div>
+        <div class="cvp-folders">${keys.length ? `<button class="chip ${folder ? "" : "on"}" data-cvp-folder="">All <small>${rows.length}</small></button>` + keys.map((k) => `<button class="chip ${folder === k ? "on" : ""}" data-cvp-folder="${esc(k)}">${esc(k)} <small>${folders[k]}</small></button>`).join("") : `<span class="hint">No videos on plugged-in drives for this project.</span>`}</div>
+        <div class="cvp-list">${shown.map((f, i) => `<label class="cvp-row"><input type="checkbox" data-cvp-i="${i}" checked><b>${esc(f.path.split("/").pop())}</b><small>${esc(f.path.split("/").slice(0, -1).join("/"))} · ${esc(driveTitle(f.driveId))}${f.durationMs ? " · " + duration(f.durationMs / 1000) : ""}${f.width ? ` · ${f.width}×${f.height}` : ""} · ${bytes(f.size)}</small></label>`).join("")}</div>
+      </div>
+      <div class="sheet-foot"><span class="hint" id="cvp-count">${shown.length} selected</span><button class="btn" id="cvp-cancel">Cancel</button><button class="btn primary" id="cvp-add" ${shown.length ? "" : "disabled"}>${ICON.plus}Add to Convert</button></div>`);
+    $("#cvp-close").onclick = $("#cvp-cancel").onclick = close;
+    $("#cvp-project").onchange = (e) => { pid = +e.target.value; S.convertProject = pid; folder = ""; load(); };
+    for (const b of document.querySelectorAll("[data-cvp-folder]")) b.onclick = () => { folder = b.dataset.cvpFolder; draw(); };
+    const count = () => { const n = document.querySelectorAll("[data-cvp-i]:checked").length; $("#cvp-count").textContent = `${n} selected`; $("#cvp-add").disabled = !n; };
+    for (const cb of document.querySelectorAll("[data-cvp-i]")) cb.onchange = count;
+    $("#cvp-add").onclick = () => {
+      const picked = [...document.querySelectorAll("[data-cvp-i]:checked")].map((cb) => shown[+cb.dataset.cvpI]);
+      for (const f of picked) { const d = driveOf(f.driveId); if (d && d.mount) addFile(d.mount + "/" + f.path); }
+      close(); renderConvert();
+      toast(`${picked.length} video${picked.length === 1 ? "" : "s"} added`);
+    };
+  };
+  await load();
+}
+// srcMeta is the second line of a source row: where it is and what
+// the probe found.
+function srcMeta(x) {
+  const i = x.info || {};
+  if (x.link) {
+    const bits = [i.site, i.duration ? duration(i.duration) : "", i.height ? i.height + "p" : "", i.bytes ? bytes(i.bytes) : ""].filter(Boolean);
+    return esc(x.src) + (x.info ? " · " + bits.join(" · ") : x.probing ? " · reading…" : "");
+  }
+  if (!i.width) return esc(x.src);
+  const tag = (t) => t && t !== "unknown" ? t : "—";
+  const bits = [i.width + "×" + i.height, i.fps ? Math.round(i.fps * 100) / 100 + " fps" : "", i.durationMs ? duration(i.durationMs / 1000) : "", i.bytes ? bytes(i.bytes) : "",
+    i.primaries || i.transfer || i.matrix ? "tags " + [i.primaries, i.transfer, i.matrix].map(tag).join("/") : "", i.hdr ? "HDR, tone-mapped to 709" : ""].filter(Boolean);
+  return esc(x.src) + " · " + esc(bits.join(" · "));
+}
 function isImageName(n) { return /\.(jpe?g|png|webp|tiff?|heic|bmp|gif|dng)$/i.test(n || ""); }
 function wireConvert() {
   const c = S.convert;
@@ -2382,8 +2459,11 @@ function wireConvert() {
   const addFile = (p) => {
     p = p.trim(); if (!p) return;
     if (c.sources.some((x) => x.src === p)) { toast("Already in the list"); return; }
-    c.sources.push({ src: p, name: p.split("/").pop(), link: false });
+    const row = { src: p, name: p.split("/").pop(), link: false };
+    c.sources.push(row);
+    if (!isImageName(row.name)) api("/api/convert/probe-file", { method: "POST", body: { path: p } }).then((info) => { row.info = info; if (S.tab === "convert") renderConvert(); }).catch(() => {});
   };
+  const proj = $("#cv-project"); if (proj) proj.onclick = () => { keep(); convertFromProject(addFile); };
   const pick = $("#cv-pick"); if (pick) pick.onclick = async () => {
     keep();
     const files = await nativeCall("pickFiles", { message: "Choose the files to convert" });
@@ -2411,7 +2491,12 @@ function wireConvert() {
   for (const b of document.querySelectorAll("[data-cv-preset]")) b.onclick = () => { keep(); c.preset = b.dataset.cvPreset; localSet("convert.preset", c.preset); renderConvert(); };
   for (const el of document.querySelectorAll("[data-cv-opt]")) {
     const k = el.dataset.cvOpt;
-    const read = () => { c.opts[k] = el.type === "checkbox" ? el.checked : el.tagName === "SELECT" || el.type === "range" ? +el.value : el.value; if (k === "quality" && $("#cv-qv")) $("#cv-qv").textContent = el.value; };
+    const read = () => {
+      c.opts[k] = el.type === "checkbox" ? (el.dataset.cvInvert ? !el.checked : el.checked) : el.tagName === "SELECT" || el.type === "range" ? +el.value : el.value;
+      if (k === "quality" && $("#cv-qv")) $("#cv-qv").textContent = el.value;
+      if (k === "bitrate" && $("#cv-qv")) { $("#cv-qv").textContent = el.value + " Mb/s"; }
+      if (k === "bitrate" || k === "mute") renderConvertEstimate();
+    };
     el.oninput = read; el.onchange = read;
   }
   for (const b of document.querySelectorAll("[data-cv-dest]")) b.onclick = async () => {

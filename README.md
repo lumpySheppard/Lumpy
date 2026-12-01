@@ -326,23 +326,46 @@ It prints cleanly and is what a producer or an insurer asks for.
 
 The **Convert** tab turns files from any drive, or links, into what
 you need, with ffmpeg doing the work. Add files (a file picker in the
-app, or a full path), or paste a link from YouTube, Vimeo and most
-other sites: the link is fetched with yt-dlp first, best picture and
-sound merged into an MP4, and then treated like any other file, so
-every preset applies to it. Pick what to make: an **MP4** in H.264 for
-review links and phones, a **small MP4** for email, **H.265**, **ProRes**
-422 Proxy, LT, 422 or HQ for the edit, a **repackage** into MP4 with no
-re-encode, a looping **GIF**; the sound alone as **WAV**, **MP3** or
-**AAC**; a picture as a smaller **JPEG**, **WebP** or **PNG**; or keep
-the download as it comes. Under the presets: a size cap (up to 1080p,
-a longest edge for pictures), a frame rate, a quality slider, a trim
-from one time to another, mute, and whether to keep a link's download
-beside the converted file. Results go next to the source or into a
-folder of your choosing, named after the source with the preset added
-(`clip_h264.mp4`, `frame_small.jpg`), never overwriting anything. Each
-batch is a job in the Activity list with progress in media time, a log
-of the exact ffmpeg command, Cancel, and Run again. When ffmpeg or
-yt-dlp is missing, the tab says so and gives the `brew install` line.
+app, a full path, or **From a project…**, which lists a project's
+videos folder by folder so a whole `09_OUTPUT/Final` goes in at once),
+or paste a link from YouTube, Vimeo and most other sites: the link is
+fetched with yt-dlp first, best picture and sound merged into an MP4,
+and then treated like any other file, so every preset applies to it.
+
+Presets: **Instagram** (H.264 High, 1080 wide for the feed or
+1080×1920 for reels and stories, AAC 192k at 48 kHz) and **YouTube**
+(up to 4K at the bitrates YouTube asks for, AAC 320k); an **MP4** in
+H.264, a **small MP4** for email, **H.265**; **ProRes** 422 Proxy, LT,
+422 or HQ for the edit; a **repackage** into MP4 with no re-encode; a
+looping **GIF**; the sound alone as **WAV**, **MP3** or **AAC**; a
+picture as a smaller **JPEG**, **WebP** or **PNG**; or keep the
+download as it comes.
+
+Three things the H.264 and H.265 presets get right that most
+converters don't. **No gamma shift:** the source's colour tags
+(primaries, transfer, matrix, range) are carried across untouched and
+written into the file's `colr` atom, so a master tagged 1-2-1 (Rec.709
+with the transfer left unspecified, which is how Resolve marks gamma
+2.4) comes out tagged 1-2-1 and QuickTime shows it exactly as it showed
+the master; HDR sources are tone-mapped to Rec.709 and tagged as such.
+**Grain stays grain:** the encoder runs x264's film tune with
+variance-based adaptive quantisation, light deblocking and psy-rd that
+rewards texture, and x265's grain tune, so film grain doesn't turn to
+mush (**Keep film grain** can be turned off for a slightly smaller
+file). **The size cap follows the picture:** "up to 1080p" caps the
+shorter side, so a 4K landscape clip becomes 1920×1080 and a 4K
+portrait one 1080×1920, never stretched, never enlarged.
+
+Under the presets: a **bitrate** slider in Mb/s with a running
+estimate of the output size from the sources' lengths, a size cap or
+longest edge, a frame rate, a trim from one time to another, mute, and
+whether to keep a link's download beside the converted file. Results
+go next to the source or into a folder of your choosing, named after
+the source with the preset added (`clip_ig.mp4`, `frame_small.jpg`),
+never overwriting anything. Each batch is a job in the Activity list
+with progress in media time, the exact ffmpeg command in its log,
+Cancel, and Run again. When ffmpeg or yt-dlp is missing, the tab says
+so and gives the `brew install` line.
 
 ### Stills and raws without Resolve
 

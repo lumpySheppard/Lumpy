@@ -72,7 +72,7 @@ func TestConvertFiles(t *testing.T) {
 		opts   convertOptions
 		want   string
 	}{
-		{"mp4", convertOptions{MaxHeight: 90, Quality: 70}, "clip_h264.mp4"},
+		{"mp4", convertOptions{MaxHeight: 90, Bitrate: 1}, "clip_h264.mp4"},
 		{"prores-lt", convertOptions{Mute: true}, "clip_lt.mov"},
 		{"wav", convertOptions{}, "clip_audio.wav"},
 		{"gif", convertOptions{FPS: 5, MaxHeight: 60}, "clip_gif.gif"},
@@ -86,6 +86,48 @@ func TestConvertFiles(t *testing.T) {
 		if err != nil || fi.Size() == 0 {
 			t.Fatalf("%s: %s missing (%v)", c.preset, c.want, err)
 		}
+	}
+	// Colour tags ride through untouched: a source tagged 709 primaries
+	// and matrix with the transfer left unspecified (Resolve's gamma 2.4)
+	// comes out tagged the same, so QuickTime shows it the same.
+	tagged := filepath.Join(root, "tagged.mov")
+	if out2, err := exec.Command(media.FFmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-t", "1", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc", "unknown", "-color_range", "tv", "-movflags", "+write_colr", tagged).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, out2)
+	}
+	if j := run([]string{tagged}, "instagram", out, convertOptions{Bitrate: 2}); j["state"] != "ok" {
+		t.Fatalf("instagram: %+v", j)
+	}
+	tags := func(file string) string {
+		b, _ := exec.Command(media.FFprobePath(), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_primaries,color_transfer,color_space,color_range", "-of", "csv=p=0", file).Output()
+		return strings.TrimSpace(string(b))
+	}
+	if got, want := tags(filepath.Join(out, "tagged_ig.mp4")), tags(tagged); got != want || !strings.Contains(got, "bt709") {
+		t.Fatalf("colour tags: got %q, source %q", got, want)
+	}
+	// A portrait source keeps its shape: the cap is on the shorter side,
+	// so "up to 90" leaves 90×160 and Instagram's own fit leaves it alone.
+	portrait := filepath.Join(root, "portrait.mov")
+	makeClip(t, portrait, "180x320")
+	if j := run([]string{portrait}, "mp4", out, convertOptions{MaxHeight: 90, Bitrate: 1}); j["state"] != "ok" {
+		t.Fatalf("portrait: %+v", j)
+	}
+	dims := func(file string) string {
+		b, _ := exec.Command(media.FFprobePath(), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file).Output()
+		return strings.TrimSpace(string(b))
+	}
+	if got := dims(filepath.Join(out, "portrait_h264.mp4")); got != "90,160" {
+		t.Fatalf("portrait cap: %q", got)
+	}
+	if j := run([]string{portrait}, "instagram", out, convertOptions{Bitrate: 1}); j["state"] != "ok" {
+		t.Fatalf("portrait instagram: %+v", j)
+	}
+	if got := dims(filepath.Join(out, "portrait_ig.mp4")); got != "180,320" {
+		t.Fatalf("portrait instagram: %q", got)
+	}
+	// The probe the page uses for its size estimate.
+	var info sourceInfo
+	if code := call(t, s, ts, "POST", "/api/convert/probe-file", `{"path":"`+clip+`"}`, &info); code != 200 || info.DurationMs < 900 || info.Width != 320 || !info.HasAudio || info.FPS != 25 {
+		t.Fatalf("probe-file: %d %+v", code, info)
 	}
 	// Height capped at 90: the MP4 is 160x90.
 	probe, _ := exec.Command(media.FFprobePath(), "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", filepath.Join(out, "clip_h264.mp4")).Output()

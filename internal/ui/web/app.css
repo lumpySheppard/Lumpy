@@ -1473,3 +1473,13 @@ main.map-main { padding: 0; overflow: hidden; }
 :root[data-style="classic"] .cv-src, :root[data-style="classic"] .cv-empty { border-radius: 4px; border-color: var(--ink); background: var(--paper); }
 :root[data-style="classic"] .cv-preset { border-radius: 4px; border-color: var(--ink); background: var(--paper); color: var(--ink); }
 :root[data-style="classic"] .cv-preset.on { background: var(--ink); color: var(--paper); }
+.cv-est { margin: 8px 0 0 !important; }
+.cvp-folders { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+.cvp-folders .chip { cursor: pointer; font: inherit; font-size: 12px; } .cvp-folders .chip.on { background: var(--accent); color: #fff; border-color: var(--accent); } .cvp-folders .chip small { opacity: .7; margin-left: 4px; }
+.cvp-list { display: flex; flex-direction: column; gap: 2px; max-height: 50vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 4px; }
+.cvp-row { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: center; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+.cvp-row:hover { background: var(--bg-2); }
+.cvp-row input { grid-row: span 2; }
+.cvp-row b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cvp-row small { color: var(--muted); font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-style="classic"] .cvp-list { border-radius: 4px; border-color: var(--ink); }

@@ -43,6 +43,8 @@ type convertPreset struct {
 }
 
 var convertPresets = []convertPreset{
+	{"instagram", "Instagram", "Social", "H.264 High, 1080 wide for the feed or 1080×1920 for reels and stories, BT.709, AAC 192k 48 kHz, colour tags copied from the source so nothing shifts", ".mp4", "video", "ig"},
+	{"youtube", "YouTube", "Social", "H.264 High at up to 4K, the bitrates YouTube asks for, AAC 320k 48 kHz, colour tags copied from the source", ".mp4", "video", "yt"},
 	{"mp4", "MP4 · H.264", "Video", "Plays anywhere: review links, phones, the web", ".mp4", "video", "h264"},
 	{"mp4-small", "MP4 · small", "Video", "H.264 at 1080p or less, tuned for size: for email and messages", ".mp4", "video", "small"},
 	{"hevc", "MP4 · H.265 (HEVC)", "Video", "Half the size of H.264 at the same quality; needs a recent player", ".mp4", "video", "hevc"},
@@ -61,6 +63,30 @@ var convertPresets = []convertPreset{
 	{"download", "Keep the download", "Link", "Fetch the link's best video and sound as an MP4 and leave it as it comes", ".mp4", "download", ""},
 }
 
+// bitratePresets are driven by a bitrate in megabits a second rather
+// than a quality number; defaultBitrate is each one's starting point.
+var bitratePresets = map[string]bool{"instagram": true, "youtube": true, "mp4": true, "mp4-small": true, "hevc": true}
+
+func defaultBitrate(id string, height int) float64 {
+	switch id {
+	case "instagram":
+		return 12
+	case "youtube":
+		if height > 1440 {
+			return 45
+		}
+		if height > 1080 {
+			return 24
+		}
+		return 16
+	case "mp4-small":
+		return 5
+	case "hevc":
+		return 10
+	}
+	return 16
+}
+
 func presetByID(id string) *convertPreset {
 	for i := range convertPresets {
 		if convertPresets[i].ID == id {
@@ -72,8 +98,9 @@ func presetByID(id string) *convertPreset {
 
 // convertOptions are the knobs under the presets.
 type convertOptions struct {
-	// MaxHeight caps a video's height (0 keeps it); MaxEdge caps an
-	// image's longest edge.
+	// MaxHeight caps a video's shorter side (0 keeps it): a 4K
+	// landscape clip becomes 1920×1080, a 4K portrait one 1080×1920.
+	// MaxEdge caps an image's longest edge.
 	MaxHeight int `json:"maxHeight"`
 	MaxEdge   int `json:"maxEdge"`
 	// FPS resamples the frame rate (0 keeps it).
@@ -81,8 +108,14 @@ type convertOptions struct {
 	// Start and End trim: seconds, or h:mm:ss(.ms), or a timecode.
 	Start string `json:"start"`
 	End   string `json:"end"`
-	// Quality is 1 to 100 (0 is the preset's own choice).
-	Quality int `json:"quality"`
+	// Bitrate is the video bitrate in Mb/s for the H.264 and H.265
+	// presets (0 is the preset's own); Quality is 1 to 100 for the
+	// rest (0 is the preset's own).
+	Bitrate float64 `json:"bitrate"`
+	Quality int     `json:"quality"`
+	// Smooth turns off the grain-keeping encoder tuning: a little
+	// smaller, but film grain turns to mush.
+	Smooth bool `json:"smooth"`
 	// Mute drops the sound.
 	Mute bool `json:"mute"`
 	// KeepDownload leaves the fetched file beside the converted one.
@@ -526,11 +559,12 @@ func (s *Server) transcode(ctx context.Context, rep *job.Report, nth, in string,
 	if sameFile(out, in) {
 		out = uniquePath(filepath.Join(dir, name+"_2"+p.Ext))
 	}
-	durMs := int64(0)
+	var src sourceInfo
 	if p.Kind != "image" {
-		durMs = probeDurationMs(ctx, in)
+		src = probeSource(ctx, in)
 	}
-	args, err := ffmpegArgs(p, opts, in, out, durMs)
+	durMs := src.DurationMs
+	args, err := ffmpegArgs(p, opts, in, out, src)
 	if err != nil {
 		return "", err
 	}
@@ -701,8 +735,182 @@ func clampInt(v, lo, hi int) int {
 	return v
 }
 
+// sourceInfo is what ffprobe says about a source: enough to size the
+// output, to carry its colour tags across, and to tone-map HDR.
+type sourceInfo struct {
+	DurationMs int64   `json:"durationMs"`
+	Width      int     `json:"width"`
+	Height     int     `json:"height"`
+	FPS        float64 `json:"fps"`
+	Bytes      int64   `json:"bytes"`
+	Codec      string  `json:"codec"`
+	PixFmt     string  `json:"pixFmt"`
+	Primaries  string  `json:"primaries"`
+	Transfer   string  `json:"transfer"`
+	Matrix     string  `json:"matrix"`
+	Range      string  `json:"range"`
+	HasAudio   bool    `json:"hasAudio"`
+	HDR        bool    `json:"hdr"`
+}
+
+// probeSource reads a file with ffprobe; zero values where it can't.
+func probeSource(ctx context.Context, in string) sourceInfo {
+	var info sourceInfo
+	fp := media.FFprobePath()
+	if fp == "" {
+		return info
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, fp, "-v", "error", "-show_entries",
+		"format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,pix_fmt,color_primaries,color_transfer,color_space,color_range",
+		"-of", "json", in).Output()
+	if err != nil {
+		return info
+	}
+	var raw struct {
+		Format struct {
+			Duration string `json:"duration"`
+			Size     string `json:"size"`
+		} `json:"format"`
+		Streams []struct {
+			Type      string `json:"codec_type"`
+			Codec     string `json:"codec_name"`
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+			RFrame    string `json:"r_frame_rate"`
+			AvgFrame  string `json:"avg_frame_rate"`
+			PixFmt    string `json:"pix_fmt"`
+			Primaries string `json:"color_primaries"`
+			Transfer  string `json:"color_transfer"`
+			Space     string `json:"color_space"`
+			Range     string `json:"color_range"`
+		} `json:"streams"`
+	}
+	if json.Unmarshal(out, &raw) != nil {
+		return info
+	}
+	if secs, err := strconv.ParseFloat(raw.Format.Duration, 64); err == nil && secs > 0 {
+		info.DurationMs = int64(secs * 1000)
+	}
+	info.Bytes, _ = strconv.ParseInt(raw.Format.Size, 10, 64)
+	for _, st := range raw.Streams {
+		switch st.Type {
+		case "video":
+			if info.Width != 0 {
+				continue
+			}
+			info.Width, info.Height, info.Codec, info.PixFmt = st.Width, st.Height, st.Codec, st.PixFmt
+			info.Primaries, info.Transfer, info.Matrix, info.Range = st.Primaries, st.Transfer, st.Space, st.Range
+			info.FPS = parseRate(st.AvgFrame)
+			if info.FPS == 0 {
+				info.FPS = parseRate(st.RFrame)
+			}
+			info.HDR = st.Transfer == "smpte2084" || st.Transfer == "arib-std-b67"
+		case "audio":
+			info.HasAudio = true
+		}
+	}
+	return info
+}
+
+func parseRate(s string) float64 {
+	if n, d, ok := strings.Cut(s, "/"); ok {
+		a, _ := strconv.ParseFloat(n, 64)
+		b, _ := strconv.ParseFloat(d, 64)
+		if a > 0 && b > 0 {
+			return a / b
+		}
+		return 0
+	}
+	v, _ := strconv.ParseFloat(s, 64)
+	return v
+}
+
+// convertProbeFile is POST /api/convert/probe-file {path}: what the
+// page needs to size the output and estimate the file.
+func (s *Server) convertProbeFile(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !filepath.IsAbs(body.Path) {
+		return nil, badRequest("a full path is needed")
+	}
+	if fi, err := os.Stat(body.Path); err != nil || !fi.Mode().IsRegular() {
+		return nil, httpError{http.StatusNotFound, "no such file"}
+	}
+	return probeSource(r.Context(), filepath.Clean(body.Path)), nil
+}
+
+var (
+	filtersOnce sync.Once
+	haveZscale  bool
+)
+
+// hasZscale says whether this ffmpeg can tone-map HDR (zscale and
+// tonemap filters, in Homebrew's build).
+func hasZscale() bool {
+	filtersOnce.Do(func() {
+		ff := media.FFmpeg()
+		if ff == "" {
+			return
+		}
+		out, err := exec.Command(ff, "-hide_banner", "-filters").Output()
+		if err != nil {
+			return
+		}
+		haveZscale = strings.Contains(string(out), " zscale ") && strings.Contains(string(out), " tonemap ")
+	})
+	return haveZscale
+}
+
+// colourArgs carries the source's colour tags on to the output, so
+// QuickTime and the Mac show the file exactly as they showed the
+// source: a master tagged 1-2-1 (Rec.709 primaries, transfer left
+// unspecified, which is how Resolve marks gamma 2.4) stays 1-2-1, and
+// the shadows don't lift. HDR sources are tone-mapped to Rec.709 and
+// tagged as such; 601 sources are converted to 709 and tagged.
+func colourArgs(src sourceInfo) (filters []string, args []string) {
+	tag := func(prim, trc, matrix, rng string) {
+		if prim == "" {
+			prim = "unknown"
+		}
+		if trc == "" {
+			trc = "unknown"
+		}
+		if matrix == "" {
+			matrix = "unknown"
+		}
+		if rng == "" || rng == "unknown" {
+			rng = "tv"
+		}
+		args = append(args, "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix, "-color_range", rng)
+	}
+	switch {
+	case src.HDR && hasZscale():
+		filters = append(filters, "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+		tag("bt709", "bt709", "bt709", "tv")
+	case src.Matrix == "smpte170m" || src.Matrix == "bt470bg":
+		in := "bt601-6-625"
+		if src.Matrix == "smpte170m" {
+			in = "bt601-6-525"
+		}
+		filters = append(filters, "colorspace=all=bt709:iall="+in+":fast=1")
+		tag("bt709", "bt709", "bt709", "tv")
+	default:
+		tag(src.Primaries, src.Transfer, src.Matrix, src.Range)
+	}
+	return filters, args
+}
+
+// fitFilter caps the shorter side at h, keeping the aspect: landscape
+// scales by height, portrait by width, nothing is ever enlarged.
+func fitFilter(h int) string {
+	return fmt.Sprintf("scale=w='if(gte(iw\\,ih)\\,-2\\,min(iw\\,%d))':h='if(gte(iw\\,ih)\\,min(ih\\,%d)\\,-2)':flags=lanczos", h, h)
+}
+
 // ffmpegArgs builds the ffmpeg command line for one preset.
-func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, durMs int64) ([]string, error) {
+func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, src sourceInfo) ([]string, error) {
 	q := o.Quality
 	if q == 0 {
 		q = 80
@@ -729,43 +937,97 @@ func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, durMs int64)
 		args = append(args, "-t", fmt.Sprintf("%.3f", end-start))
 	}
 	var vf []string
-	if p.Kind == "video" && o.MaxHeight > 0 {
-		vf = append(vf, fmt.Sprintf("scale=-2:'min(ih\\,%d)'", o.MaxHeight))
+	h264 := p.ID == "mp4" || p.ID == "mp4-small" || p.ID == "instagram" || p.ID == "youtube"
+	if p.Kind == "video" && o.MaxHeight > 0 && p.ID != "gif" && p.ID != "remux" {
+		vf = append(vf, fitFilter(o.MaxHeight))
 	}
 	if p.Kind == "image" && o.MaxEdge > 0 {
-		vf = append(vf, fmt.Sprintf("scale='min(iw\\,%d)':'min(ih\\,%d)':force_original_aspect_ratio=decrease", o.MaxEdge, o.MaxEdge))
+		vf = append(vf, fmt.Sprintf("scale='min(iw\\,%d)':'min(ih\\,%d)':force_original_aspect_ratio=decrease:flags=lanczos", o.MaxEdge, o.MaxEdge))
+	}
+	fps := src.FPS
+	if o.FPS > 0 {
+		fps = o.FPS
 	}
 	switch p.ID {
-	case "mp4", "mp4-small", "hevc":
-		crf := clampInt(int(math.Round(30-float64(q)*0.16)), 12, 32)
-		if p.ID == "mp4-small" {
-			crf = clampInt(int(math.Round(34-float64(q)*0.16)), 16, 34)
+	case "mp4", "mp4-small", "hevc", "instagram", "youtube":
+		switch p.ID {
+		case "mp4-small":
 			if o.MaxHeight == 0 || o.MaxHeight > 1080 {
-				vf = append(vf, "scale=-2:'min(ih\\,1080)'")
+				vf = append(vf, fitFilter(1080))
+			}
+		case "instagram":
+			// 1080 wide for landscape and square, 1080×1920 for portrait.
+			vf = append(vf, "scale=w='if(gte(iw\\,ih)\\,min(iw\\,1080)\\,-2)':h='if(gte(iw\\,ih)\\,-2\\,min(ih\\,1920))':flags=lanczos")
+			if fps > 60 {
+				fps = 60
+			}
+		case "youtube":
+			if o.MaxHeight == 0 {
+				vf = append(vf, fitFilter(2160))
 			}
 		}
+		// Even dimensions whatever the source, by cropping at most a pixel.
+		vf = append(vf, "crop=trunc(iw/2)*2:trunc(ih/2)*2")
+		cf, ca := colourArgs(src)
+		vf = append(vf, cf...)
 		vf = append(vf, "format=yuv420p")
-		if p.ID == "hevc" {
-			crf = clampInt(int(math.Round(33-float64(q)*0.16)), 14, 36)
-			args = append(args, "-c:v", "libx265", "-preset", "medium", "-crf", fmt.Sprint(crf), "-tag:v", "hvc1", "-x265-params", "log-level=error")
-		} else {
-			args = append(args, "-c:v", "libx264", "-preset", "medium", "-crf", fmt.Sprint(crf), "-profile:v", "high")
+		mbps := o.Bitrate
+		if mbps <= 0 {
+			mbps = defaultBitrate(p.ID, src.Height)
 		}
-		args = append(args, "-movflags", "+faststart")
-		if o.Mute {
+		kb := int(math.Round(mbps * 1000))
+		args = append(args, "-b:v", fmt.Sprintf("%dk", kb), "-maxrate", fmt.Sprintf("%dk", kb*14/10), "-bufsize", fmt.Sprintf("%dk", kb*5/2))
+		g := 50
+		if fps > 0 {
+			g = int(math.Round(fps * 2))
+		}
+		args = append(args, "-g", fmt.Sprint(g), "-keyint_min", fmt.Sprint(g/2))
+		if p.ID == "hevc" {
+			args = append(args, "-c:v", "libx265", "-tag:v", "hvc1", "-preset", "slow")
+			params := "log-level=error"
+			if !o.Smooth {
+				// x265's grain tune: no psycho-visual tricks that
+				// smear noise, flat quantisation across the frame.
+				args = append(args, "-tune", "grain")
+			}
+			args = append(args, "-x265-params", params)
+		} else {
+			args = append(args, "-c:v", "libx264", "-profile:v", "high", "-level", "4.2", "-preset", "slow")
+			if o.Smooth {
+				args = append(args, "-x264-params", "aq-mode=1")
+			} else {
+				// Grain kept: film tune, variance-based AQ that spends bits
+				// in flat dark areas where grain lives, light deblocking,
+				// and psy-rd that rewards keeping texture over smoothing.
+				args = append(args, "-tune", "film", "-x264-params", "aq-mode=3:aq-strength=0.85:psy-rd=1.0,0.25:deblock=-1,-1:ref=4:bframes=4:merange=24")
+			}
+		}
+		args = append(args, ca...)
+		args = append(args, "-movflags", "+faststart+write_colr")
+		if o.Mute || !src.HasAudio && src.Width > 0 {
 			args = append(args, "-an")
 		} else {
-			kb := clampInt(96+q*2, 96, 320)
-			if p.ID == "mp4-small" {
-				kb = 128
+			akb := clampInt(96+q*2, 96, 320)
+			switch p.ID {
+			case "mp4-small":
+				akb = 128
+			case "instagram":
+				akb = 192
+			case "youtube":
+				akb = 320
 			}
-			args = append(args, "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", kb))
+			args = append(args, "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", akb), "-ar", "48000", "-ac", "2")
 		}
+		_ = h264
 	case "prores-proxy", "prores-lt", "prores-422", "prores-hq":
 		profile := map[string]string{"prores-proxy": "0", "prores-lt": "1", "prores-422": "2", "prores-hq": "3"}[p.ID]
+		cf, ca := colourArgs(src)
+		vf = append(vf, cf...)
 		vf = append(vf, "format=yuv422p10le")
-		args = append(args, "-c:v", "prores_ks", "-profile:v", profile, "-vendor", "apl0", "-qscale:v", fmt.Sprint(clampInt(int(math.Round(16-float64(q)*0.12)), 2, 16)))
-		if o.Mute {
+		args = append(args, "-c:v", "prores_ks", "-profile:v", profile, "-vendor", "apl0")
+		args = append(args, ca...)
+		args = append(args, "-movflags", "+write_colr")
+		if o.Mute || !src.HasAudio && src.Width > 0 {
 			args = append(args, "-an")
 		} else {
 			args = append(args, "-c:a", "pcm_s24le")
@@ -777,15 +1039,15 @@ func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, durMs int64)
 		}
 		vf = nil
 	case "gif":
-		fps := o.FPS
-		if fps <= 0 {
-			fps = 12
+		gfps := o.FPS
+		if gfps <= 0 {
+			gfps = 12
 		}
 		h := o.MaxHeight
 		if h <= 0 {
 			h = 480
 		}
-		graph := fmt.Sprintf("fps=%g,scale=-1:'min(ih\\,%d)':flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5", fps, h)
+		graph := fmt.Sprintf("fps=%g,scale=-1:'min(ih\\,%d)':flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5", gfps, h)
 		args = append(args, "-filter_complex", graph, "-loop", "0", "-an")
 		vf = nil
 	case "wav":
@@ -803,8 +1065,8 @@ func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, durMs int64)
 	default:
 		return nil, fmt.Errorf("unknown preset %s", p.ID)
 	}
-	if p.Kind == "video" && p.ID != "gif" && p.ID != "remux" && o.FPS > 0 {
-		args = append(args, "-r", fmt.Sprintf("%g", o.FPS))
+	if p.Kind == "video" && p.ID != "gif" && p.ID != "remux" && (o.FPS > 0 || (p.ID == "instagram" && src.FPS > 60)) {
+		args = append(args, "-r", fmt.Sprintf("%g", fps))
 	}
 	if len(vf) > 0 {
 		args = append(args, "-vf", strings.Join(vf, ","))
