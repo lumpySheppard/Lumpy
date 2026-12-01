@@ -430,6 +430,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "player.grab":
             if let np = nativePlayer { np.grab(format: (body["format"] as? String) ?? "png", quality: (body["quality"] as? Int) ?? 92) { [weak self] out in self?.resolve(id, out, in: from) } }
             else { resolve(id, ["error": "no player"], in: from) }
+        case "player.grabFile":
+            if let path = body["path"] as? String {
+                NativePlayer.grabFile(path: path, t: (body["t"] as? Double) ?? 0, format: (body["format"] as? String) ?? "png", quality: (body["quality"] as? Int) ?? 92) { [weak self] out in self?.resolve(id, out, in: from) }
+            } else { resolve(id, ["error": "no file"], in: from) }
         case "quicktime":
             // Play a file in QuickTime Player: the same decoder as the
             // app's player, without a web view between it and the screen.

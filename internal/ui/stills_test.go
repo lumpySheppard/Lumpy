@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
 
 	"github.com/lumpysheppard/lumpy/internal/catalog"
 	"github.com/lumpysheppard/lumpy/internal/job"
+	"github.com/lumpysheppard/lumpy/internal/media"
 )
 
 // A frame grabbed from a clip in a project lands in the project's
@@ -228,4 +230,53 @@ func samePath(a, b string) bool {
 		return a == b
 	}
 	return ra == rb
+}
+
+// The engine pulls a frame out of a clip itself for the other half of
+// a master and open-matte pair: the exact frame, full size, in the
+// format asked for, filed like a grab.
+func TestRenderStill(t *testing.T) {
+	ff := media.FFmpeg()
+	if ff == "" {
+		t.Skip("ffmpeg not installed")
+	}
+	s, ts, vols := setup(t)
+	t.Setenv("HOME", t.TempDir())
+	root := filepath.Join(vols, "RAID", "Film")
+	os.MkdirAll(filepath.Join(root, "09_OUTPUT", "final"), 0o755)
+	clip := filepath.Join(root, "09_OUTPUT", "final", "Film_master_openmatte.mov")
+	if out, err := exec.Command(ff, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=96x54:rate=25", "-t", "1", "-pix_fmt", "yuv420p", clip).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, out)
+	}
+	job.AgentRunWith(context.Background(), s.db, job.NewReportTo(io.Discard), func(string, string) {}, nil)
+	var st struct{ Drives []DriveView }
+	stateSettled(t, s, ts, &st)
+	for _, want := range []struct{ format, ext string }{{"png", ".png"}, {"jpeg", ".jpg"}} {
+		req, _ := http.NewRequest("POST", ts.URL+"/api/drives/"+st.Drives[0].ID+"/still/render?path=Film/09_OUTPUT/final/Film_master_openmatte.mov&t=0.48&tc=01:00:00:12&frame=12&format="+want.format+"&quality=90", nil)
+		req.Header.Set("X-Lumpy-Token", s.token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		var out catalog.Still
+		if res.StatusCode != 200 || decodeJSON(data, &out) != nil {
+			t.Fatalf("render %s: %d %s", want.format, res.StatusCode, data)
+		}
+		if out.Width != 96 || out.Height != 54 || out.Format != want.format || out.Frame != 12 || filepath.Base(out.File) != "Film_master_openmatte_01.00.00.12"+want.ext {
+			t.Fatalf("render %s: %+v", want.format, out)
+		}
+		if _, err := os.Stat(out.File); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Past the end of the clip: a clear refusal, nothing filed.
+	req, _ := http.NewRequest("POST", ts.URL+"/api/drives/"+st.Drives[0].ID+"/still/render?path=Film/09_OUTPUT/final/Film_master_openmatte.mov&t=30", nil)
+	req.Header.Set("X-Lumpy-Token", s.token)
+	res, _ := http.DefaultClient.Do(req)
+	res.Body.Close()
+	if res.StatusCode != 400 {
+		t.Fatalf("past the end: %d", res.StatusCode)
+	}
 }

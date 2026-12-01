@@ -146,8 +146,18 @@ final class NativePlayer {
     /// the page gets the file's path.
     func grab(format: String, quality: Int, done: @escaping ([String: Any]) -> Void) {
         guard let p = player, let item = p.currentItem else { done(["error": "nothing is playing"]); return }
-        let t = p.currentTime()
-        let gen = AVAssetImageGenerator(asset: item.asset)
+        NativePlayer.render(asset: item.asset, at: p.currentTime(), format: format, quality: quality, done: done)
+    }
+
+    /// The frame t seconds into any file, the same way, without a
+    /// player: the other half of a master and open-matte pair.
+    static func grabFile(path: String, t: Double, format: String, quality: Int, done: @escaping ([String: Any]) -> Void) {
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+        render(asset: asset, at: CMTime(seconds: max(0, t), preferredTimescale: 60000), format: format, quality: quality, done: done)
+    }
+
+    private static func render(asset: AVAsset, at t: CMTime, format: String, quality: Int, done: @escaping ([String: Any]) -> Void) {
+        let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.requestedTimeToleranceBefore = .zero
         gen.requestedTimeToleranceAfter = .zero
@@ -158,7 +168,7 @@ final class NativePlayer {
                 let cg = try gen.copyCGImage(at: t, actualTime: nil)
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lumpy-stills", isDirectory: true)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let file = dir.appendingPathComponent("grab-\(Int(Date().timeIntervalSince1970 * 1000)).\(jpeg ? "jpg" : "png")")
+                let file = dir.appendingPathComponent("grab-\(Int(Date().timeIntervalSince1970 * 1000))-\(Int.random(in: 0..<1000)).\(jpeg ? "jpg" : "png")")
                 // ImageIO straight from the CGImage: no NSBitmapImageRep
                 // copy in between, and the PNG encoder skips its
                 // per-row filter search, which is most of its time on

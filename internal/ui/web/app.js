@@ -1462,7 +1462,14 @@ function wireMaster(data, kept) {
   if (!ms.length) return;
   const i = Math.min(S.masterIdx || 0, ms.length - 1), m = ms[i], matte = !!(m.matte && S.masterMatte);
   const cur = matte ? m.matte : m;
-  if ($("#player") && !kept) wirePlayer(m.media);
+  const box = $("#player");
+  if (box && !kept) {
+    // The other half of a master and open-matte pair: a grab from one
+    // takes the same frame from the other.
+    const other = m.matte ? (matte ? m : m.matte) : null, od = other && driveOf(other.driveId);
+    if (other && od && od.connected) { box.dataset.partnerDrive = other.driveId; box.dataset.partnerPath = other.path; box.dataset.partnerLocal = od.mount + "/" + other.path; box.dataset.partnerName = matte ? "master" : "open matte"; }
+    wirePlayer(m.media);
+  }
   const pick = $("#master-pick"); if (pick) pick.onchange = () => { S.masterIdx = +pick.value; S.masterMatte = false; render(); };
   for (const b of document.querySelectorAll("#master-seg button")) b.onclick = () => { S.masterMatte = b.dataset.matte === "1"; render(); };
   const rv = $("#master-reveal"); if (rv) rv.onclick = () => { const d = driveOf(cur.driveId); if (d) nativeCall("reveal", { path: d.mount + "/" + cur.path }); };
@@ -2866,8 +2873,29 @@ function wireStills(box, B, atFrame, goFrame) {
       list.hidden = false;
       toast(`Still saved: ${data.file.split("/").pop()} (${data.width}×${data.height})`);
       renderStillFormat();
+      if (box.dataset.partnerPath) await grabPartner(at);
     } catch (e) { toast("Still not saved: " + e.message, true); }
     grab.disabled = false;
+  };
+  // grabPartner takes the same frame from the other half of a master
+  // and open-matte pair: the app renders it from the file, or the
+  // engine does through ffmpeg.
+  const grabPartner = async (at) => {
+    const pd = box.dataset.partnerDrive, pp = box.dataset.partnerPath, t = Math.max(0, B.time || 0);
+    const pq = `path=${encodeURIComponent(pp)}&tc=${encodeURIComponent(at.tc)}&frame=${at.frame}`;
+    try {
+      let res;
+      if (native && box.dataset.partnerLocal) {
+        const g = await nativeCall("player.grabFile", { path: box.dataset.partnerLocal, t, format: stillFormat(), quality: stillQuality() });
+        if (!g || g.error) throw new Error((g && g.error) || "no frame");
+        res = await fetch(`/api/drives/${encodeURIComponent(pd)}/still?${pq}&from=${encodeURIComponent(g.file)}`, { method: "POST", headers: { "X-Lumpy-Token": token } });
+      } else {
+        res = await fetch(`/api/drives/${encodeURIComponent(pd)}/still/render?${pq}&t=${t}&format=${stillFormat()}&quality=${stillQuality()}`, { method: "POST", headers: { "X-Lumpy-Token": token } });
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error((data && data.error) || res.statusText);
+      toast(`Same frame from the ${box.dataset.partnerName}: ${data.file.split("/").pop()}`);
+    } catch (e) { toast(`The ${box.dataset.partnerName}'s frame was not saved: ${e.message}`, true); }
   };
   load();
 }

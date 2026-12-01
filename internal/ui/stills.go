@@ -3,13 +3,16 @@ package ui
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
 	"image"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lumpysheppard/lumpy/internal/catalog"
+	"github.com/lumpysheppard/lumpy/internal/media"
 )
 
 // Stills: a frame grabbed from the player, at the clip's own size, as
@@ -168,6 +172,13 @@ func (s *Server) grabStill(w http.ResponseWriter, r *http.Request) (any, error) 
 			return nil, badRequest("not a PNG or JPEG: %v", err)
 		}
 	}
+	return s.fileStill(d, rel, r.URL.Query(), cfg, kind, from, body)
+}
+
+// fileStill puts a grabbed frame where the clip's stills go, named
+// after the clip and the timecode, and records it. The frame is the
+// bytes in body, or the file at from, which is moved into place.
+func (s *Server) fileStill(d *catalog.Drive, rel string, q url.Values, cfg image.Config, kind, from string, body []byte) (*catalog.Still, error) {
 	ext, ok := stillExts[kind]
 	if !ok {
 		if from != "" {
@@ -175,7 +186,6 @@ func (s *Server) grabStill(w http.ResponseWriter, r *http.Request) (any, error) 
 		}
 		return nil, badRequest("not a PNG or JPEG")
 	}
-	q := r.URL.Query()
 	tc := q.Get("tc")
 	frame, _ := strconv.ParseInt(q.Get("frame"), 10, 64)
 	dir := s.stillsDir(d, rel)
@@ -194,6 +204,7 @@ func (s *Server) grabStill(w http.ResponseWriter, r *http.Request) (any, error) 
 		}
 		file = filepath.Join(dir, fmt.Sprintf("%s_%s_%d%s", base, tag, n, ext))
 	}
+	var err error
 	if from != "" {
 		err = moveFile(from, file)
 	} else {
@@ -208,6 +219,77 @@ func (s *Server) grabStill(w http.ResponseWriter, r *http.Request) (any, error) 
 		return nil, err
 	}
 	return st, nil
+}
+
+// renderStill is POST /api/drives/{id}/still/render?path=&t=&tc=&frame=
+// &format=&quality=: the engine pulls the frame t seconds into the clip
+// itself, through ffmpeg, at the clip's own size, and files it like a
+// grab. The page uses it for the other half of a master and open-matte
+// pair, so one click grabs the same frame from both.
+func (s *Server) renderStill(w http.ResponseWriter, r *http.Request) (any, error) {
+	d, rel, full, err := s.clipPath(r)
+	if err != nil {
+		return nil, err
+	}
+	if full == "" {
+		return nil, badRequest("%s is not plugged in", d.Title())
+	}
+	if _, err := os.Stat(full); err != nil {
+		return nil, httpError{http.StatusNotFound, "file not found on the drive"}
+	}
+	q := r.URL.Query()
+	t, _ := strconv.ParseFloat(q.Get("t"), 64)
+	if t < 0 || t != t {
+		t = 0
+	}
+	kind := "png"
+	if q.Get("format") == "jpeg" {
+		kind = "jpeg"
+	}
+	quality, _ := strconv.Atoi(q.Get("quality"))
+	if quality < 1 || quality > 100 {
+		quality = 92
+	}
+	body, err := renderFrame(r.Context(), full, t, kind, quality)
+	if err != nil {
+		return nil, badRequest("%v", err)
+	}
+	cfg, got, err := image.DecodeConfig(bytes.NewReader(body))
+	if err != nil || got != kind {
+		return nil, fmt.Errorf("ffmpeg gave back something that is not a %s", kind)
+	}
+	return s.fileStill(d, rel, q, cfg, kind, "", body)
+}
+
+// renderFrame is one frame of a clip at t seconds, full size, as PNG
+// or JPEG bytes, decoded by ffmpeg to the exact frame.
+func renderFrame(ctx context.Context, full string, t float64, kind string, quality int) ([]byte, error) {
+	ff := media.FFmpeg()
+	if ff == "" {
+		return nil, fmt.Errorf("ffmpeg is not installed: in Terminal, brew install ffmpeg")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	args := []string{"-v", "error", "-nostdin", "-ss", fmt.Sprintf("%.4f", t), "-i", full, "-frames:v", "1", "-an", "-sn"}
+	if kind == "jpeg" {
+		// ffmpeg's -q:v runs 2 (best) to 31; map the 1 to 100 scale on to it.
+		args = append(args, "-c:v", "mjpeg", "-q:v", fmt.Sprint(2+(100-quality)*29/100), "-f", "image2")
+	} else {
+		args = append(args, "-c:v", "png", "-f", "image2")
+	}
+	args = append(args, "pipe:1")
+	cmd := exec.CommandContext(ctx, ff, args...)
+	var out, errs bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errs
+	if err := cmd.Run(); err != nil || out.Len() == 0 {
+		msg := strings.TrimSpace(errs.String())
+		if msg == "" {
+			msg = "ffmpeg couldn't read a frame there"
+		}
+		return nil, fmt.Errorf("%s", msg)
+	}
+	return out.Bytes(), nil
 }
 
 // moveFile renames a file into place, or copies it over and removes

@@ -486,7 +486,9 @@ quality is in Settings → Clips. **Stills** in the transport drops down
 the grabs from that clip, each with a button that takes the player to
 that frame, Show in Finder and a bin, and a button for the folder. The
 player is the clip's own shape, as tall as the room allows, so a 4:3 or
-a portrait clip has no black bars beside it. On the project page the
+a portrait clip has no black bars beside it. When a project has both a
+master and an open-matte version, a grab from either also takes the
+same frame from the other, so one click gives both stills. On the project page the
 master print's player stays put while the page refreshes behind it. A grab from a RAW clip's proxy is the proxy's
 size.
 In a browser (`lumpy ui`), the page's own video element plays instead,

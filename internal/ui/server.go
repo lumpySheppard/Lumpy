@@ -253,6 +253,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/drives/{id}/proxies", s.driveProxies)
 	api("POST /api/proxies", s.makeProxies)
 	api("POST /api/drives/{id}/still", s.grabStill)
+	api("POST /api/drives/{id}/still/render", s.renderStill)
 	api("GET /api/drives/{id}/stills", s.clipStills)
 	api("GET /api/stills/{id}/file", s.stillFile)
 	api("GET /api/stills/{id}/thumb", s.stillThumbnail)
