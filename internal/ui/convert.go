@@ -116,6 +116,12 @@ type convertOptions struct {
 	// Smooth turns off the grain-keeping encoder tuning: a little
 	// smaller, but film grain turns to mush.
 	Smooth bool `json:"smooth"`
+	// Colour is how the output's colour is handled: "" (automatic),
+	// "709a" (bake Rec.709-A: gamma 2.4 to 1.961, tagged 1-1-1, so Apple
+	// screens and Instagram show it as the master looked), "copy" (the
+	// source's tags, pixels untouched), "tag111" (tag 1-1-1, pixels
+	// untouched).
+	Colour string `json:"colour"`
 	// Mute drops the sound.
 	Mute bool `json:"mute"`
 	// KeepDownload leaves the fetched file beside the converted one.
@@ -427,19 +433,24 @@ func (s *Server) convertOne(ctx context.Context, rep *job.Report, nth, src strin
 var dlProgress = regexp.MustCompile(`^LUMPY (\S+) (\S+) (\S+)`)
 
 // fetchLink runs yt-dlp into dir and returns the file it made, best
-// video and sound merged into an MP4.
+// video and sound merged into an MP4. yt-dlp is asked to print the
+// final path; if that is missing or wrong, the newest media file the
+// run left in dir is taken instead, and the log says which.
 func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (string, error) {
 	yd := ytDlp()
 	if yd == "" {
 		return "", fmt.Errorf("yt-dlp is not installed")
 	}
+	began := time.Now().Add(-2 * time.Second)
 	args := []string{"--no-playlist", "--newline", "--no-warnings", "--no-colors",
 		"--progress-template", "download:LUMPY %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s",
 		"-f", "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b", "--merge-output-format", "mp4",
-		"-o", filepath.Join(dir, "%(title).120s.%(ext)s"),
+		"-P", dir, "-o", "%(title).120s.%(ext)s",
 		"--no-simulate", "--print", "after_move:LUMPYFILE %(filepath)s",
 		"--", link}
+	rep.Info("yt-dlp %s", strings.Join(quoteArgs(args), " "))
 	cmd := exec.CommandContext(ctx, yd, args...)
+	cmd.Dir = dir
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -466,11 +477,10 @@ func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (str
 			switch {
 			case strings.HasPrefix(line, "LUMPYFILE "):
 				file = strings.TrimPrefix(line, "LUMPYFILE ")
-			case strings.HasPrefix(line, "[download] Destination: ") && file == "":
-				// A fallback for yt-dlp builds without --print after_move.
-				file = strings.TrimPrefix(line, "[download] Destination: ")
+				rep.Info("yt-dlp says it saved %s", file)
 			case strings.HasPrefix(line, "[Merger] Merging formats into \""):
 				file = strings.TrimSuffix(strings.TrimPrefix(line, "[Merger] Merging formats into \""), "\"")
+				rep.Info("%s", line)
 			default:
 				if m := dlProgress.FindStringSubmatch(line); m != nil {
 					done, _ := strconv.ParseFloat(m[1], 64)
@@ -482,7 +492,7 @@ func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (str
 						prog = resizeProgress(rep, prog, "Fetching "+nth, int64(total))
 					}
 					prog.Set(int64(done))
-				} else if line != "" && !strings.HasPrefix(line, "[download]") {
+				} else if line != "" {
 					rep.Info("%s", line)
 				}
 			}
@@ -494,6 +504,7 @@ func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (str
 		for sc.Scan() {
 			if l := strings.TrimSpace(sc.Text()); l != "" {
 				errLines = append(errLines, l)
+				rep.Info("yt-dlp: %s", l)
 			}
 		}
 	}()
@@ -510,13 +521,52 @@ func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (str
 		}
 		return "", fmt.Errorf("%s", msg)
 	}
-	if file == "" {
-		return "", fmt.Errorf("yt-dlp finished without saying what it saved")
+	if file != "" && !filepath.IsAbs(file) {
+		file = filepath.Join(dir, file)
 	}
-	if _, err := os.Stat(file); err != nil {
-		return "", fmt.Errorf("yt-dlp said it saved %s, but it is not there", filepath.Base(file))
+	if file != "" {
+		if _, err := os.Stat(file); err == nil {
+			return file, nil
+		}
+		rep.Info("%s is not there; looking for what the run left in %s", filepath.Base(file), dir)
 	}
-	return file, nil
+	if found := newestMediaSince(dir, began); found != "" {
+		rep.Info("Taking %s", filepath.Base(found))
+		return found, nil
+	}
+	return "", fmt.Errorf("yt-dlp finished but left no media file in %s", dir)
+}
+
+// newestMediaSince is the newest video or audio file in dir written
+// since t, ignoring yt-dlp's partial files; "" when there is none.
+func newestMediaSince(dir string, t time.Time) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var best string
+	var bestAt time.Time
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		if strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".ytdl") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		if !videoExts[ext] && ext != ".m4a" && ext != ".mp3" && ext != ".opus" && ext != ".webm" && ext != ".mkv" {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil || fi.ModTime().Before(t) {
+			continue
+		}
+		if fi.ModTime().After(bestAt) {
+			best, bestAt = filepath.Join(dir, name), fi.ModTime()
+		}
+	}
+	return best
 }
 
 // resizeProgress starts a phase of the same name with the total
@@ -564,9 +614,12 @@ func (s *Server) transcode(ctx context.Context, rep *job.Report, nth, in string,
 		src = probeSource(ctx, in)
 	}
 	durMs := src.DurationMs
-	args, err := ffmpegArgs(p, opts, in, out, src)
+	args, colourNote, err := ffmpegArgs(p, opts, in, out, src)
 	if err != nil {
 		return "", err
+	}
+	if colourNote != "" {
+		rep.Info("%s", colourNote)
 	}
 	rep.Info("ffmpeg %s", strings.Join(quoteArgs(args), " "))
 	cmd := exec.CommandContext(ctx, ff, args...)
@@ -613,6 +666,10 @@ func (s *Server) transcode(ctx context.Context, rep *job.Report, nth, in string,
 	if fi, err := os.Stat(out); err != nil || fi.Size() == 0 {
 		os.Remove(out)
 		return "", fmt.Errorf("ffmpeg made nothing")
+	}
+	if p.Kind == "video" && p.ID != "gif" {
+		got := probeSource(ctx, out)
+		rep.Info("Made %s: %d×%d, tags %s, range %s", filepath.Base(out), got.Width, got.Height, tagLine(got.Primaries, got.Transfer, got.Matrix), orUnknown(got.Range))
 	}
 	return out, nil
 }
@@ -864,13 +921,25 @@ func hasZscale() bool {
 	return haveZscale
 }
 
-// colourArgs carries the source's colour tags on to the output, so
-// QuickTime and the Mac show the file exactly as they showed the
-// source: a master tagged 1-2-1 (Rec.709 primaries, transfer left
-// unspecified, which is how Resolve marks gamma 2.4) stays 1-2-1, and
-// the shadows don't lift. HDR sources are tone-mapped to Rec.709 and
-// tagged as such; 601 sources are converted to 709 and tagged.
-func colourArgs(src sourceInfo) (filters []string, args []string) {
+// colourArgs decides what happens to colour between source and output,
+// returning filters, encoder arguments and a line for the log.
+//
+// The Mac shows a file by its colour tags. A master from Resolve in
+// "Rec.709 Gamma 2.4" is tagged 1-2-1 (primaries 709, transfer left
+// unspecified, matrix 709) and QuickTime shows it with no gamma
+// compensation; an H.264 tagged 1-1-1 gets Apple's 1.961 curve and
+// the shadows lift, and an H.264 whose transfer is unspecified is
+// shown the same lifted way, so copying the tags doesn't help there.
+// Instagram and YouTube strip tags and re-encode, and phones then
+// show the upload as 1-1-1. Resolve's answer is "Rec.709-A": the
+// pixels are converted from gamma 2.4 to 1.961 and the file tagged
+// 1-1-1, so it looks like the master wherever the 1.961 curve is
+// applied. Automatic does that for the H.264 and H.265 presets when
+// the source's transfer is unspecified (a 2.4 master), and leaves a
+// source already tagged 1-1-1 alone; ProRes copies the tags, since
+// QuickTime shows ProRes 1-2-1 as the master. HDR sources are
+// tone-mapped to 709; 601 sources are converted to 709.
+func colourArgs(src sourceInfo, mode string, baked bool) (filters []string, args []string, note string) {
 	tag := func(prim, trc, matrix, rng string) {
 		if prim == "" {
 			prim = "unknown"
@@ -886,10 +955,12 @@ func colourArgs(src sourceInfo) (filters []string, args []string) {
 		}
 		args = append(args, "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix, "-color_range", rng)
 	}
+	srcTags := tagLine(src.Primaries, src.Transfer, src.Matrix)
 	switch {
 	case src.HDR && hasZscale():
 		filters = append(filters, "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
 		tag("bt709", "bt709", "bt709", "tv")
+		return filters, args, "Colour: HDR source (" + srcTags + ") tone-mapped to Rec.709, tagged 1-1-1"
 	case src.Matrix == "smpte170m" || src.Matrix == "bt470bg":
 		in := "bt601-6-625"
 		if src.Matrix == "smpte170m" {
@@ -897,10 +968,53 @@ func colourArgs(src sourceInfo) (filters []string, args []string) {
 		}
 		filters = append(filters, "colorspace=all=bt709:iall="+in+":fast=1")
 		tag("bt709", "bt709", "bt709", "tv")
+		return filters, args, "Colour: 601 source (" + srcTags + ") converted to Rec.709, tagged 1-1-1"
+	}
+	if mode == "" {
+		if baked && (src.Transfer == "" || src.Transfer == "unknown") {
+			mode = "709a"
+		} else {
+			mode = "copy"
+		}
+	}
+	switch mode {
+	case "709a":
+		// Gamma 2.4 to 1.961 on each RGB channel at 16 bits: v' = v^(2.4/1.961).
+		const e = "1.2239"
+		filters = append(filters, "format=gbrp16le", "lutrgb=r='pow(val/maxval\\,"+e+")*maxval':g='pow(val/maxval\\,"+e+")*maxval':b='pow(val/maxval\\,"+e+")*maxval'")
+		tag("bt709", "bt709", "bt709", "tv")
+		return filters, args, "Colour: Rec.709-A baked (gamma 2.4 → 1.961) from " + srcTags + ", tagged 1-1-1"
+	case "tag111":
+		tag("bt709", "bt709", "bt709", src.Range)
+		return nil, args, "Colour: pixels untouched, tagged 1-1-1 (source " + srcTags + ")"
 	default:
 		tag(src.Primaries, src.Transfer, src.Matrix, src.Range)
+		return nil, args, "Colour: pixels untouched, tags copied from the source (" + srcTags + ")"
 	}
-	return filters, args
+}
+
+// tagLine is the 1-2-1 shorthand for a set of colour tags.
+func tagLine(prim, trc, matrix string) string {
+	code := func(s string) string {
+		switch s {
+		case "", "unknown", "unspecified":
+			return "2"
+		case "bt709":
+			return "1"
+		case "smpte170m":
+			return "6"
+		case "bt470bg":
+			return "5"
+		case "bt2020", "bt2020nc":
+			return "9"
+		case "smpte2084":
+			return "16"
+		case "arib-std-b67":
+			return "18"
+		}
+		return s
+	}
+	return code(prim) + "-" + code(trc) + "-" + code(matrix)
 }
 
 // fitFilter caps the shorter side at h, keeping the aspect: landscape
@@ -910,7 +1024,8 @@ func fitFilter(h int) string {
 }
 
 // ffmpegArgs builds the ffmpeg command line for one preset.
-func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, src sourceInfo) ([]string, error) {
+func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, src sourceInfo) ([]string, string, error) {
+	var colourNote string
 	q := o.Quality
 	if q == 0 {
 		q = 80
@@ -919,13 +1034,13 @@ func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, src sourceIn
 	start, hasStart := parseTime(o.Start)
 	end, hasEnd := parseTime(o.End)
 	if o.Start != "" && !hasStart {
-		return nil, fmt.Errorf("the start time %q is not a time", o.Start)
+		return nil, "", fmt.Errorf("the start time %q is not a time", o.Start)
 	}
 	if o.End != "" && !hasEnd {
-		return nil, fmt.Errorf("the end time %q is not a time", o.End)
+		return nil, "", fmt.Errorf("the end time %q is not a time", o.End)
 	}
 	if hasEnd && hasStart && end <= start {
-		return nil, fmt.Errorf("the end time is before the start")
+		return nil, "", fmt.Errorf("the end time is before the start")
 	}
 	if p.Kind != "image" {
 		if hasStart && start > 0 {
@@ -972,9 +1087,10 @@ func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, src sourceIn
 		}
 		// Even dimensions whatever the source, by cropping at most a pixel.
 		vf = append(vf, "crop=trunc(iw/2)*2:trunc(ih/2)*2")
-		cf, ca := colourArgs(src)
+		cf, ca, cnote := colourArgs(src, o.Colour, true)
 		vf = append(vf, cf...)
 		vf = append(vf, "format=yuv420p")
+		colourNote = cnote
 		mbps := o.Bitrate
 		if mbps <= 0 {
 			mbps = defaultBitrate(p.ID, src.Height)
@@ -1025,9 +1141,10 @@ func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, src sourceIn
 		_ = h264
 	case "prores-proxy", "prores-lt", "prores-422", "prores-hq":
 		profile := map[string]string{"prores-proxy": "0", "prores-lt": "1", "prores-422": "2", "prores-hq": "3"}[p.ID]
-		cf, ca := colourArgs(src)
+		cf, ca, cnote := colourArgs(src, o.Colour, false)
 		vf = append(vf, cf...)
 		vf = append(vf, "format=yuv422p10le")
+		colourNote = cnote
 		args = append(args, "-c:v", "prores_ks", "-profile:v", profile, "-vendor", "apl0")
 		args = append(args, ca...)
 		args = append(args, "-movflags", "+write_colr")
@@ -1067,7 +1184,7 @@ func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, src sourceIn
 	case "png":
 		args = append(args, "-frames:v", "1", "-c:v", "png")
 	default:
-		return nil, fmt.Errorf("unknown preset %s", p.ID)
+		return nil, "", fmt.Errorf("unknown preset %s", p.ID)
 	}
 	if p.Kind == "video" && p.ID != "gif" && p.ID != "remux" && (o.FPS > 0 || (p.ID == "instagram" && src.FPS > 60)) {
 		args = append(args, "-r", fmt.Sprintf("%g", fps))
@@ -1079,7 +1196,14 @@ func ffmpegArgs(p *convertPreset, o convertOptions, in, out string, src sourceIn
 		args = append(args, "-map", "0:v:0", "-map", "0:a?")
 	}
 	args = append(args, "-f", map[string]string{".mp4": "mp4", ".mov": "mov", ".gif": "gif", ".wav": "wav", ".mp3": "mp3", ".m4a": "ipod", ".jpg": "image2", ".webp": "image2", ".png": "image2"}[p.Ext], out)
-	return args, nil
+	return args, colourNote, nil
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	return s
 }
 
 // quoteArgs is the command the way a person would paste it.

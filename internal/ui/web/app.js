@@ -148,7 +148,7 @@ const S = {
   projects: null, // the list with health, fetched on the Projects tab
   selecting: false,
   selected: new Set(),
-  convert: { sources: [], preset: localGet("convert.preset", "mp4"), dest: localGet("convert.dest", ""), link: "", path: "", opts: { maxHeight: 0, maxEdge: 0, fps: 0, start: "", end: "", bitrate: 0, quality: 80, smooth: false, mute: false, keepDownload: false } },
+  convert: { sources: [], preset: localGet("convert.preset", "mp4"), dest: localGet("convert.dest", ""), link: "", path: "", opts: { maxHeight: 0, maxEdge: 0, fps: 0, start: "", end: "", bitrate: 0, quality: 80, smooth: false, colour: "", mute: false, keepDownload: false } },
   offload: { source: "", dests: [""], name: "", sourceCheck: true, proxies: localGet("offload.proxies", "0") === "1", proxyScale: localGet("offload.proxyScale", "half") },
   media: { project: "", drive: "", kind: "", format: "", codec: "", rate: "", qc: "", q: "" },
   mediaSort: localGet("mediaSort", "name"),
@@ -2364,10 +2364,11 @@ async function renderConvert() {
           ${isBitrate ? `<label class="cv-q" title="Video bitrate. Instagram and YouTube re-encode what you upload, so give them more than they will keep: 10 to 15 Mb/s at 1080p is plenty">Bitrate <input type="range" min="1" max="60" step="0.5" data-cv-opt="bitrate" value="${mbps}"><b id="cv-qv">${mbps} Mb/s</b></label>` : ""}
           ${!isBitrate && preset.id !== "remux" && preset.id !== "png" && preset.id !== "wav" && preset.id !== "gif" && !preset.id.startsWith("prores") ? `<label class="cv-q" title="Higher is better and bigger">Quality <input type="range" min="30" max="100" step="1" data-cv-opt="quality" value="${o.quality}"><b id="cv-qv">${o.quality}</b></label>` : ""}
           ${kind !== "image" ? `<span class="cv-trim"><label>Trim</label><input class="path-input" data-cv-opt="start" placeholder="start · 0:00" value="${esc(o.start)}" size="9"><span>to</span><input class="path-input" data-cv-opt="end" placeholder="end" value="${esc(o.end)}" size="9"></span>` : ""}
+          ${kind === "video" && preset.id !== "remux" && preset.id !== "gif" ? `<label class="select" title="How colour is handled. A Mac shows a file by its tags: a Resolve master in Rec.709 Gamma 2.4 is tagged 1-2-1 and shown as graded; an H.264 gets Apple's 1.961 curve and its shadows lift, and Instagram strips tags so phones do the same. Rec.709-A bakes the 2.4 → 1.961 compensation into the pixels and tags 1-1-1, so it looks like the master wherever that curve is applied. Automatic does that for H.264 and H.265 when the source's transfer is unspecified, copies the tags for ProRes, and leaves a source already tagged 1-1-1 alone."><select class="plain" data-cv-opt="colour">${[["", isBitrate ? "Colour: automatic (Rec.709-A for a 2.4 master)" : "Colour: automatic (copy the source's tags)"], ["709a", "Colour: Rec.709-A, bake 2.4 → 1.961, tag 1-1-1"], ["copy", "Colour: copy the source's tags, pixels untouched"], ["tag111", "Colour: tag 1-1-1 only, pixels untouched"]].map(([v, l]) => `<option value="${v}" ${(o.colour || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
           ${kind === "video" ? `<label class="switch">Mute <input type="checkbox" data-cv-opt="mute" ${o.mute ? "checked" : ""}></label>` : ""}
           ${isBitrate ? `<label class="switch" title="On: the encoder is tuned to keep film grain as grain (slower, and grain costs bits). Off: a little smaller, grain turns to mush">Keep film grain <input type="checkbox" data-cv-opt="smooth" data-cv-invert="1" ${o.smooth ? "" : "checked"}></label>` : ""}
         </div>
-        ${isBitrate ? `<p class="hint cv-est" id="cv-est">${estimate ? `≈ <b>${bytes(estimate)}</b> for ${duration(secs)} of material at ${mbps} Mb/s` : secs ? "" : c.sources.length ? "Reading the sources for a size estimate…" : "Add a source for a size estimate."}${preset.id === "instagram" ? " · colour tags are copied from the source, so what QuickTime shows is what Instagram gets" : ""}</p>` : ""}`}
+        ${isBitrate ? `<p class="hint cv-est" id="cv-est">${estimate ? `≈ <b>${bytes(estimate)}</b> for ${duration(secs)} of material at ${mbps} Mb/s` : secs ? "" : c.sources.length ? "Reading the sources for a size estimate…" : "Add a source for a size estimate."}${preset.id === "instagram" ? " · Rec.709-A: the output looks like the master on Apple screens and on Instagram" : ""}</p>` : ""}`}
       </div>
 
       <div class="cv-sec"><div class="cv-title">Save to</div>
@@ -2396,7 +2397,7 @@ function renderConvertEstimate() {
   const secs = c.sources.reduce((a, x) => a + ((x.info && (x.info.duration || x.info.durationMs / 1000)) || 0), 0);
   const akb = preset.id === "youtube" ? 320 : preset.id === "instagram" ? 192 : preset.id === "mp4-small" ? 128 : 256;
   const est = secs > 0 ? (mbps * 1000 + (c.opts.mute ? 0 : akb)) * 1000 / 8 * secs : 0;
-  el.innerHTML = (est ? `≈ <b>${bytes(est)}</b> for ${duration(secs)} of material at ${mbps} Mb/s` : "") + (preset.id === "instagram" ? " · colour tags are copied from the source, so what QuickTime shows is what Instagram gets" : "");
+  el.innerHTML = (est ? `≈ <b>${bytes(est)}</b> for ${duration(secs)} of material at ${mbps} Mb/s` : "") + (preset.id === "instagram" ? " · Rec.709-A: the output looks like the master on Apple screens and on Instagram" : "");
 }
 // convertFromProject lists a project's videos, folder by folder, so a
 // whole 09_OUTPUT/Final can go in at once.
@@ -2492,7 +2493,7 @@ function wireConvert() {
   for (const el of document.querySelectorAll("[data-cv-opt]")) {
     const k = el.dataset.cvOpt;
     const read = () => {
-      c.opts[k] = el.type === "checkbox" ? (el.dataset.cvInvert ? !el.checked : el.checked) : el.tagName === "SELECT" || el.type === "range" ? +el.value : el.value;
+      c.opts[k] = el.type === "checkbox" ? (el.dataset.cvInvert ? !el.checked : el.checked) : k === "colour" ? el.value : el.tagName === "SELECT" || el.type === "range" ? +el.value : el.value;
       if (k === "quality" && $("#cv-qv")) $("#cv-qv").textContent = el.value;
       if (k === "bitrate" && $("#cv-qv")) { $("#cv-qv").textContent = el.value + " Mb/s"; }
       if (k === "bitrate" || k === "mute") renderConvertEstimate();

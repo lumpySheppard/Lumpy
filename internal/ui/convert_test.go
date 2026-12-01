@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -94,7 +95,7 @@ func TestConvertFiles(t *testing.T) {
 	if out2, err := exec.Command(media.FFmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-t", "1", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc", "unknown", "-color_range", "tv", "-movflags", "+write_colr", tagged).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v %s", err, out2)
 	}
-	if j := run([]string{tagged}, "instagram", out, convertOptions{Bitrate: 2}); j["state"] != "ok" {
+	if j := run([]string{tagged}, "instagram", out, convertOptions{Bitrate: 2, Colour: "copy"}); j["state"] != "ok" {
 		t.Fatalf("instagram: %+v", j)
 	}
 	tags := func(file string) string {
@@ -127,6 +128,43 @@ func TestConvertFiles(t *testing.T) {
 	}
 	if got := dims(filepath.Join(out, "tagged_ig.mp4")); got != "320,180" {
 		t.Fatalf("landscape instagram: %q", got)
+	}
+	// Automatic colour on a 1-2-1 source (a gamma 2.4 master) bakes
+	// Rec.709-A: mid grey goes darker by 2.4/1.961 and the file is
+	// tagged 1-1-1; a source already tagged 1-1-1 is left alone.
+	grey := func(file string) float64 {
+		b, err := exec.Command(media.FFmpeg(), "-v", "error", "-i", file, "-frames:v", "1", "-vf", "scale=8:8", "-f", "rawvideo", "-pix_fmt", "gray", "-").Output()
+		if err != nil || len(b) == 0 {
+			t.Fatalf("grey of %s: %v", file, err)
+		}
+		sum := 0
+		for _, v := range b {
+			sum += int(v)
+		}
+		return float64(sum) / float64(len(b))
+	}
+	for _, c := range []struct {
+		trc, name, wantTags string
+		darker              bool
+	}{{"unknown", "grey121.mov", "tv,bt709,bt709,bt709", true}, {"bt709", "grey111.mov", "tv,bt709,bt709,bt709", false}} {
+		src := filepath.Join(root, c.name)
+		if out2, err := exec.Command(media.FFmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:size=64x64:rate=25", "-t", "1", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-qp", "0", "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc", c.trc, "-color_range", "tv", "-movflags", "+write_colr", src).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg: %v %s", err, out2)
+		}
+		if j := run([]string{src}, "mp4", out, convertOptions{Bitrate: 4}); j["state"] != "ok" {
+			t.Fatalf("%s: %+v", c.name, j)
+		}
+		made := filepath.Join(out, strings.TrimSuffix(c.name, ".mov")+"_h264.mp4")
+		if got := tags(made); got != c.wantTags {
+			t.Fatalf("%s tags: %q", c.name, got)
+		}
+		before, after := grey(src), grey(made)
+		if c.darker && (after > before-10 || after < before-22) {
+			t.Fatalf("%s: grey %.1f → %.1f, want about 16 darker", c.name, before, after)
+		}
+		if !c.darker && math.Abs(after-before) > 3 {
+			t.Fatalf("%s: grey %.1f → %.1f, want unchanged", c.name, before, after)
+		}
 	}
 	// The probe the page uses for its size estimate.
 	var info sourceInfo
@@ -186,8 +224,8 @@ func TestConvertLink(t *testing.T) {
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"--version\" ]; then echo 2026.01.01; exit 0; fi\n" +
 		"if [ \"$1\" = \"--dump-single-json\" ]; then echo '{\"title\":\"A test clip\",\"duration\":1,\"height\":90,\"extractor_key\":\"Test\",\"filesize_approx\":12345}'; exit 0; fi\n" +
-		"out=''; while [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; shift; done\n" +
-		"f=$(printf '%s' \"$out\" | sed 's/%(title).120s/A test clip/; s/%(ext)s/mp4/')\n" +
+		"out=''; dir=''; while [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; if [ \"$1\" = \"-P\" ]; then dir=\"$2\"; fi; shift; done\n" +
+		"f=\"$dir/$(printf '%s' \"$out\" | sed 's/%(title).120s/A test clip/; s/%(ext)s/mp4/')\"\n" +
 		"echo 'LUMPY 1000 12345 0'; cp '" + src + "' \"$f\"; echo 'LUMPY 12345 12345 0'; echo \"LUMPYFILE $f\"\n"
 	os.WriteFile(fake, []byte(script), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

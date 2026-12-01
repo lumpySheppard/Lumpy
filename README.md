@@ -343,12 +343,21 @@ picture as a smaller **JPEG**, **WebP** or **PNG**; or keep the
 download as it comes.
 
 Three things the H.264 and H.265 presets get right that most
-converters don't. **No gamma shift:** the source's colour tags
-(primaries, transfer, matrix, range) are carried across untouched and
-written into the file's `colr` atom, so a master tagged 1-2-1 (Rec.709
-with the transfer left unspecified, which is how Resolve marks gamma
-2.4) comes out tagged 1-2-1 and QuickTime shows it exactly as it showed
-the master; HDR sources are tone-mapped to Rec.709 and tagged as such.
+converters don't. **No gamma shift:** a Mac shows a file by its colour
+tags. A Resolve master in Rec.709 Gamma 2.4 is tagged 1-2-1 (primaries
+709, transfer unspecified, matrix 709) and QuickTime shows it as
+graded, but an H.264 gets Apple's 1.961 curve and its shadows lift, and
+Instagram strips the tags so phones do the same. So, like Resolve's
+Rec.709-A, the H.264 and H.265 presets bake the 2.4 → 1.961
+compensation into the pixels (16-bit RGB, no banding) and tag the file
+1-1-1, so it looks like the master on Apple screens and on Instagram;
+a source already tagged 1-1-1 is left alone, ProRes outputs copy the
+source's tags since QuickTime shows ProRes 1-2-1 as the master, HDR
+sources are tone-mapped to 709, and the **Colour** menu under the
+presets can force any of these. Every job logs the source's tags and
+the output's (`Colour: Rec.709-A baked from 1-2-1, tagged 1-1-1`,
+`Made clip_ig.mp4: 1920×1080, tags 1-1-1, range tv`), so a mismatch
+can be traced.
 **Grain stays grain:** the encoder runs x264's film tune with
 variance-based adaptive quantisation, light deblocking and psy-rd that
 rewards texture, and x265's grain tune, so film grain doesn't turn to
