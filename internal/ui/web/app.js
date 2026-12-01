@@ -110,6 +110,7 @@ const ICON = {
   globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
   clapper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9h18v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9zM3 9l1.5-5L20 6.5 18.5 9M8 4.5L10 8M13 5l2 3.5"/></svg>',
   reveal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
+  target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>',
 };
 const COLORS = { purple: "#a855f7", blue: "#3b82f6", green: "#34c759", yellow: "#f5b400", orange: "#f08a24", red: "#ff453a", pink: "#ec4899", teal: "#14b8a6", gray: "#8e8e93" };
 
@@ -495,6 +496,7 @@ const PXI = {
   play: ["............", "...#........", "...##.......", "...###......", "...####.....", "...#####....", "...#####....", "...####.....", "...###......", "...##.......", "...#........", "............"],
   globe: ["................", ".....######.....", "....#..#...#....", "...#...#....#...", "..#....#.....#..", "..############..", "..#....#.....#..", "..#....#.....#..", "..############..", "..#....#.....#..", "...#...#....#...", "....#..#...#....", ".....######.....", "................", "................", "................"],
   clapper: ["................", ".#############..", ".#.#.#.#.#.#.#..", ".##.#.#.#.#.##..", ".#############..", ".#...........#..", ".#...........#..", ".#...........#..", ".#...........#..", ".#...........#..", ".#...........#..", ".#############..", "................", "................", "................", "................"],
+  target: ["................", ".......#........", ".....#####......", "....#..#..#.....", "...#...#...#....", "...#...#...#....", ".#######.####...", "...#...#...#....", "...#...#...#....", "....#..#..#.....", ".....#####......", ".......#........", "................", "................", "................", "................"],
   reveal: ["................", ".###########....", ".#.........#....", ".#..##..##.#....", ".#.........#....", ".#.#.....#.#....", ".#..#####..#....", ".#.........#....", ".###########....", ".#.........#....", ".#.........#....", ".###########....", "...#.....#......", "..###...###.....", "................", "................"],
 };
 const ICON_CLASSIC = Object.fromEntries(Object.entries(PXI).map(([k, rows]) => [k, pxSvg(rows)]));
@@ -652,7 +654,8 @@ function renderCounts() {
 
 function render() {
   if (!S.state) return;
-  closePlayers();
+  // The project page keeps its master player across refreshes.
+  if (!(S.tab === "projects" && S.project)) closePlayers();
   spaceSelBarOff();
   renderCounts();
   renderToolbar();
@@ -776,7 +779,7 @@ function renderConnected() {
 // ---------- details ----------
 function openSheet(html, small) {
   const sh = $("#sheet");
-  closePlayers();
+  const closing = closePlayers();
   sh.className = "sheet" + (small ? " small" : "");
   // Classic windows carry the window's name in the title bar and a red
   // close button at its left; the modern × steps aside there.
@@ -785,9 +788,14 @@ function openSheet(html, small) {
   if (h) sh.insertAdjacentHTML("afterbegin", `<span class="win-title">${esc(h.textContent.trim())}</span>`);
   for (const b of sh.querySelectorAll(".sheet-head .icon-btn")) if ((b.id.endsWith("close") || b.title === "Close") && b.title !== "Back") b.classList.add("x-close");
   sh.querySelector(".win-close").onclick = () => { const x = sh.querySelector(".sheet-head .x-close"); if (x) x.click(); else if (S.file) closeFile(); else { sh.hidden = true; $("#scrim").hidden = true; } };
-  sh.hidden = false;
-  $("#scrim").hidden = false;
+  // The app's player is a native view over the page, so it would sit
+  // over the sheet until the app has taken it down: the sheet shows
+  // once the app says it has, and in any case within a moment.
+  const gone = closing.length ? Promise.race([Promise.all(closing), new Promise((ok) => setTimeout(ok, 250))]) : Promise.resolve();
+  const seq = ++sheetSeq;
+  gone.then(() => { if (seq !== sheetSeq || sh.innerHTML === "") return; sh.hidden = false; $("#scrim").hidden = false; });
 }
+let sheetSeq = 0;
 function closeSheet() {
   closePlayers();
   $("#sheet").hidden = true;
@@ -1089,13 +1097,19 @@ async function loadProject(id, refresh) {
 
 function renderProjectPage() {
   const main = $("#main");
-  closePlayers();
   const data = S.projectData;
   if (!data || data.project.id !== S.project) {
+    closePlayers();
     main.innerHTML = loadingGlyph("Reading the project…");
     loadProject(S.project);
     return;
   }
+  // The state refresh every few seconds redraws the page; the master
+  // player and its stills list carry over untouched when the master is
+  // the same file, instead of going black and starting again.
+  const was = main.querySelector(".panel.master"), wasPlayer = was && was.querySelector("#player");
+  const keep = was && was.dataset.key && was.dataset.key === masterKey(data) && wasPlayer && wasPlayer.player && !wasPlayer.player.closed ? was : null;
+  closePlayers(keep ? wasPlayer : null);
   const keepScroll = main.scrollTop;
   const p = data.project, h = data.health;
   const bad = h.soleBytes + h.shortBytes;
@@ -1218,7 +1232,8 @@ function renderProjectPage() {
     </div>
     </div>`;
   main.scrollTop = keepScroll;
-  wireProjectPage(p);
+  if (keep) { const fresh = main.querySelector(".panel.master"); if (fresh) fresh.replaceWith(keep); }
+  wireProjectPage(p, !!keep);
 }
 
 // tidyDialog sorts a project's loose files into a template's folders:
@@ -1426,26 +1441,35 @@ function masterSection(data) {
   const cur = matte ? { driveId: m.matte.driveId, path: m.matte.path, name: m.matte.name } : { driveId: m.driveId, path: m.path, name: m.name };
   const stream = `/api/drives/${encodeURIComponent(cur.driveId)}/stream?path=${encodeURIComponent(cur.path)}&t=${encodeURIComponent(token)}`;
   const md = m.media || {};
-  return `<section class="panel master"><div class="master-head"><h2>Master print${ms.length > 1 ? ` <span class="hint">· ${ms.length}</span>` : ""}</h2>
+  return `<section class="panel master" data-key="${esc(masterKey(data))}"><div class="master-head"><h2>Master print${ms.length > 1 ? ` <span class="hint">· ${ms.length}</span>` : ""}</h2>
       ${ms.length > 1 ? `<label class="select"><select class="plain" id="master-pick">${ms.map((x, j) => `<option value="${j}" ${j === i ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>` : ""}
       ${m.matte ? `<div class="seg" id="master-seg"><button data-matte="0" class="${matte ? "" : "on"}">Master</button><button data-matte="1" class="${matte ? "on" : ""}">Open matte</button></div>` : ""}
       <span class="hint">${esc(cur.name)} · ${esc(m.drive)}${md.width ? ` · ${md.width}×${md.height}` : ""}${md.durationMs ? ` · ${esc(dur(md.durationMs))}` : ""}${m.final ? "" : ' · <span class="warn">not in OUTPUT</span>'}</span>
       <div class="right">${native && m.connected ? `<button class="btn small" id="master-reveal">${ICON.reveal}Show in Finder</button>` : ""}<button class="btn small" id="master-open">${ICON.film}Details</button></div></div>
     ${m.connected ? `<div class="preview">${playerHTML(stream, md, m.connected && driveOf(cur.driveId) ? driveOf(cur.driveId).mount + "/" + cur.path : "", { driveId: cur.driveId, path: cur.path })}</div>` : `<div class="preview"><div class="no-preview">${ICON.film}<span>Plug in ${esc(m.drive)} to play it</span></div></div>`}</section>`;
 }
-function wireMaster(data) {
+// masterKey names the file the master section shows, so a refresh can
+// tell whether the player can stay.
+function masterKey(data) {
+  const ms = data.masters || [];
+  if (!ms.length) return "";
+  const i = Math.min(S.masterIdx || 0, ms.length - 1), m = ms[i], matte = !!(m.matte && S.masterMatte);
+  const cur = matte ? m.matte : m;
+  return `${cur.driveId}|${cur.path}|${matte ? 1 : 0}|${m.connected ? 1 : 0}`;
+}
+function wireMaster(data, kept) {
   const ms = data.masters || [];
   if (!ms.length) return;
   const i = Math.min(S.masterIdx || 0, ms.length - 1), m = ms[i], matte = !!(m.matte && S.masterMatte);
   const cur = matte ? m.matte : m;
-  if ($("#player")) wirePlayer(m.media);
+  if ($("#player") && !kept) wirePlayer(m.media);
   const pick = $("#master-pick"); if (pick) pick.onchange = () => { S.masterIdx = +pick.value; S.masterMatte = false; render(); };
   for (const b of document.querySelectorAll("#master-seg button")) b.onclick = () => { S.masterMatte = b.dataset.matte === "1"; render(); };
   const rv = $("#master-reveal"); if (rv) rv.onclick = () => { const d = driveOf(cur.driveId); if (d) nativeCall("reveal", { path: d.mount + "/" + cur.path }); };
   $("#master-open").onclick = () => openFile(cur.driveId, cur.path, "project");
 }
-function wireProjectPage(p) {
-  wireMaster(S.projectData);
+function wireProjectPage(p, kept) {
+  wireMaster(S.projectData, kept);
   wireCards(p);
   $("#proj-tidy").onclick = () => tidyDialog(p);
   $("#proj-consolidate").onclick = () => consolidateDialog(p);
@@ -2577,8 +2601,9 @@ async function openFile(driveId, path, back) {
 // next clip in the list, - and = change speed, F fills the screen.
 function playerHTML(stream, m, file, clip) {
   const rate = (m && m.frameRate) || 0;
-  return `<div class="player" id="player" tabindex="0" data-local="${esc(file || "")}" data-clip-drive="${esc(clip ? clip.driveId : "")}" data-clip-path="${esc(clip ? clip.path : "")}">
-    ${native && file ? `<div class="native-slot" style="aspect-ratio:${m && m.width && m.height ? `${m.width} / ${m.height}` : "16 / 9"}"></div>` : `<video preload="auto" playsinline src="${stream}"></video>`}
+  const ar = m && m.width && m.height ? `${m.width} / ${m.height}` : "16 / 9";
+  return `<div class="player" id="player" tabindex="0" style="--ar:${ar}" data-local="${esc(file || "")}" data-clip-drive="${esc(clip ? clip.driveId : "")}" data-clip-path="${esc(clip ? clip.path : "")}">
+    ${native && file ? `<div class="native-slot"></div>` : `<video preload="auto" playsinline src="${stream}"></video>`}
     <div class="transport">
       <button class="icon-btn" data-pl="prev" title="Previous clip (←)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
       <button class="icon-btn" data-pl="rev" title="Reverse (J)"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 6v12L2 12zM22 6v12l-9-6z"/></svg></button>
@@ -2646,7 +2671,7 @@ function nativeBackend(box, slot, muted) {
     ready(id, dur, fps, w, h, canRev) {
       if (id !== pid) return;
       B.duration = dur; B.canReverse = !!canRev;
-      if (w && h) slot.style.aspectRatio = `${w} / ${h}`;
+      if (w && h) box.style.setProperty("--ar", `${w} / ${h}`);
       sendRect();
       if (B.onready) B.onready({ duration: dur, fps, width: w, height: h });
     },
@@ -2659,13 +2684,21 @@ function nativeBackend(box, slot, muted) {
   ro.observe(slot);
   window.addEventListener("resize", sendRect);
   document.addEventListener("scroll", sendRect, true);
-  // Every so often: gone from the page, close; under a sheet, hide.
-  const timer = setInterval(() => {
+  // Gone from the page, close; under a sheet or the scrim, hide. The
+  // sheet and scrim are watched so the view goes the moment one opens,
+  // and the timer catches anything else.
+  const check = () => {
+    if (B.closed) return;
     if (!slot.isConnected) { B.close(); return; }
-    const sheet = $("#sheet"), covered = !sheet.hidden && !sheet.contains(slot);
+    const sheet = $("#sheet"), scrim = $("#scrim");
+    const covered = (!sheet.hidden && !sheet.contains(slot)) || (!scrim.hidden && !sheet.contains(slot));
     if (covered === shown) { shown = !covered; nativeCall("player.show", { pid, on: shown }); }
     sendRect();
-  }, 200);
+  };
+  const mo = new MutationObserver(check);
+  mo.observe($("#sheet"), { attributes: true, attributeFilter: ["hidden"] });
+  mo.observe($("#scrim"), { attributes: true, attributeFilter: ["hidden"] });
+  const timer = setInterval(check, 200);
   B.play = (rate) => nativeCall("player.play", { rate });
   B.pause = () => nativeCall("player.pause");
   B.seek = (t, fast) => nativeCall("player.seek", { t: Math.max(0, Math.min(B.duration || t, t)), fast: !!fast });
@@ -2674,19 +2707,24 @@ function nativeBackend(box, slot, muted) {
   B.fullscreen = (box) => { box.classList.toggle("fill"); sendRect(); };
   B.grab = (format, quality) => nativeCall("player.grab", { format, quality });
   B.close = () => {
-    if (B.closed) return;
+    if (B.closed) return B.closing || Promise.resolve();
     B.closed = true;
-    clearInterval(timer); ro.disconnect();
+    clearInterval(timer); ro.disconnect(); mo.disconnect();
     window.removeEventListener("resize", sendRect); document.removeEventListener("scroll", sendRect, true);
     if (window.lumpyPlayer && window.lumpyPlayer.pid === pid) window.lumpyPlayer = null;
-    nativeCall("player.close", { pid });
+    B.closing = nativeCall("player.close", { pid });
+    return B.closing;
   };
   return B;
 }
 // closePlayers shuts any player the page is about to throw away, so
 // the app's own player view never outlives its spot on the page.
-function closePlayers() {
-  for (const el of document.querySelectorAll("#player")) if (el.player) el.player.close();
+// closePlayers takes down every player on the page; the promises
+// resolve when the app has removed its native views.
+function closePlayers(keep) {
+  const out = [];
+  for (const el of document.querySelectorAll("#player")) if (el.player && el !== keep) { const r = el.player.close(); if (r && r.then) out.push(r); }
+  return out;
 }
 function wirePlayer(m) {
   const box = $("#player"), v = box && box.querySelector("video"), slot = box && box.querySelector(".native-slot");
@@ -2729,7 +2767,7 @@ function wirePlayer(m) {
   const setSpeed = (x) => { speed = Math.max(0.25, Math.min(8, x)); speedText(); if (playing() && !rev) B.play(dir * speed); };
   const nav = fileNav;
   B.ontick = show;
-  B.onready = (info) => { if (info.fps && !(m && m.frameRate)) rate = info.fps; if (!m || !m.durationMs) $("#pl-dur").textContent = dur((info.duration || 0) * 1000); show(); };
+  B.onready = (info) => { if (info.width && info.height) box.style.setProperty("--ar", `${info.width} / ${info.height}`); if (info.fps && !(m && m.frameRate)) rate = info.fps; if (!m || !m.durationMs) $("#pl-dur").textContent = dur((info.duration || 0) * 1000); show(); };
   B.onclick = (n) => { if (n >= 2) box.querySelector("[data-pl=full]").click(); else if (playing()) pause(); else play(1); };
   scrub.oninput = () => { if (B.duration) { stopRev(); B.seek((scrub.value / 1000) * B.duration, true); } };
   scrub.onchange = () => { if (B.duration) B.seek((scrub.value / 1000) * B.duration); };
@@ -2743,7 +2781,7 @@ function wirePlayer(m) {
   const mute = () => { S.playerMuted = !S.playerMuted; B.mute(S.playerMuted); muteBtn.classList.toggle("on", S.playerMuted); };
   muteBtn.onclick = mute;
   const qt = box.querySelector("[data-pl=qt]"); if (qt) qt.onclick = () => { pause(); nativeCall("quicktime", { path: box.dataset.local }); };
-  wireStills(box, B, () => { pause(); const f = Math.round((B.time || 0) * rate); return { tc: tcString(startFrames + f, rate), frame: f }; });
+  wireStills(box, B, () => { pause(); const f = Math.round((B.time || 0) * rate); return { tc: tcString(startFrames + f, rate), frame: f }; }, (f) => { pause(); B.seek(f / rate); });
   box.querySelector("[data-pl=full]").onclick = () => B.fullscreen(box);
   const keys = (e) => {
     if (!box.isConnected) { document.removeEventListener("keydown", keys); return; }
@@ -2778,7 +2816,7 @@ function stillQuality() { const q = S.settings && S.settings.prefs && +S.setting
 // wireStills is the camera in the transport: grab the frame on screen
 // at the clip's own size as a PNG or a JPEG, send it to Lumpy to file,
 // and keep the clip's grabs in a drop-down with Show in Finder on each.
-function wireStills(box, B, atFrame) {
+function wireStills(box, B, atFrame, goFrame) {
   const grab = box.querySelector("[data-pl=grab]"), btn = box.querySelector("[data-pl=stills]"), list = box.querySelector("#pl-stills"), fmt = box.querySelector("[data-pl=fmt]");
   if (!grab || !btn) return;
   if (fmt) fmt.onclick = async () => {
@@ -2796,15 +2834,16 @@ function wireStills(box, B, atFrame) {
     btn.querySelector("b").textContent = stills.length;
     if (!stills.length) { list.hidden = true; list.innerHTML = ""; return; }
     list.innerHTML = `<div class="stills-head"><b>Stills from this clip</b><span class="hint">${esc(stills[0].file.split("/").slice(0, -1).join("/"))}</span>${native ? `<button class="btn small" data-still-dir="${esc(stills[0].file)}">${ICON.reveal}Show folder</button>` : ""}</div>` +
-      stills.map((st) => `<div class="still-row" data-still="${st.id}"><img src="/api/stills/${st.id}/thumb?t=${encodeURIComponent(token)}" alt="" loading="lazy"><div class="still-meta"><b>${esc(st.file.split("/").pop())}</b><small>${esc(st.tc || "frame " + st.frame)} · ${st.width}×${st.height} · ${st.format === "jpeg" ? "JPEG" : "PNG"}</small></div>${native ? `<button class="icon-btn" data-still-reveal="${esc(st.file)}" title="Show in Finder">${ICON.reveal}</button>` : ""}<button class="icon-btn" data-still-drop="${st.id}" title="Delete this still">${ICON.trash}</button></div>`).join("");
+      stills.map((st) => `<div class="still-row" data-still="${st.id}"><img src="/api/stills/${st.id}/thumb?t=${encodeURIComponent(token)}" alt="" loading="lazy"><div class="still-meta"><b>${esc(st.file.split("/").pop())}</b><small>${esc(st.tc || "frame " + st.frame)} · ${st.width}×${st.height} · ${st.format === "jpeg" ? "JPEG" : "PNG"}</small></div><button class="icon-btn" data-still-go="${st.frame}" title="Go to this frame in the player">${ICON.target}</button>${native ? `<button class="icon-btn" data-still-reveal="${esc(st.file)}" title="Show in Finder">${ICON.reveal}</button>` : ""}<button class="icon-btn" data-still-drop="${st.id}" title="Delete this still">${ICON.trash}</button></div>`).join("");
     for (const b of list.querySelectorAll("[data-still-reveal]")) b.onclick = (e) => { e.stopPropagation(); nativeCall("reveal", { path: b.dataset.stillReveal }); };
+    for (const b of list.querySelectorAll("[data-still-go]")) b.onclick = (e) => { e.stopPropagation(); if (goFrame) goFrame(+b.dataset.stillGo); };
     for (const b of list.querySelectorAll("[data-still-dir]")) b.onclick = (e) => { e.stopPropagation(); nativeCall("reveal", { path: b.dataset.stillDir }); };
     for (const b of list.querySelectorAll("[data-still-drop]")) b.onclick = async (e) => {
       e.stopPropagation();
       try { await api(`/api/stills/${b.dataset.stillDrop}`, { method: "DELETE" }); stills = stills.filter((x) => String(x.id) !== b.dataset.stillDrop); draw(); }
       catch (err) { toast(err.message, true); }
     };
-    for (const row of list.querySelectorAll(".still-row")) row.ondblclick = () => { const b = row.querySelector("[data-still-reveal]"); if (b) b.click(); };
+    for (const row of list.querySelectorAll(".still-row")) row.ondblclick = () => { const b = row.querySelector("[data-still-go]"); if (b) b.click(); };
   };
   const load = async () => { try { stills = await api(`/api/drives/${encodeURIComponent(driveId)}/stills?${q}`); } catch { stills = []; } draw(); };
   btn.onclick = () => { list.hidden = !list.hidden; };
