@@ -90,8 +90,18 @@ func TestCardRulesOfferAndAuto(t *testing.T) {
 	s.volsAt = s.volsAt.Add(-1e12)
 	s.mu.Unlock()
 	s.watchCards()
+	// The offload starts on its own goroutine, so wait for the copy
+	// itself rather than for the job list to go quiet, which it may do
+	// before the job has even been queued on a slow machine.
+	auto := filepath.Join(vols, "RAID", "01_RAW", "B001", "DCIM", "IMG_0001.MOV")
+	for i := 0; i < 400; i++ {
+		if _, err := os.Stat(auto); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	waitJobs(t, s, ts)
-	if _, err := os.Stat(filepath.Join(vols, "RAID", "01_RAW", "B001", "DCIM", "IMG_0001.MOV")); err != nil {
+	if _, err := os.Stat(auto); err != nil {
 		t.Fatalf("auto offload: %v", err)
 	}
 	call(t, s, ts, "GET", "/api/state", "", &st)
