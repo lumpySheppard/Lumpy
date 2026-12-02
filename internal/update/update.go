@@ -198,6 +198,13 @@ func Install(ctx context.Context, rel *Release, token string, t Target, progress
 	name := binAsset
 	if t.Bundle != "" {
 		name = appAsset
+		// An app still installed under its old folder name takes the
+		// release's zip packaged under that name, when there is one, so
+		// the folder's name survives; otherwise the current zip, whose
+		// app is renamed into place.
+		if old := strings.TrimSuffix(filepath.Base(t.Bundle), ".app") + "-macOS.zip"; old != appAsset && rel.asset(old) != nil {
+			name = old
+		}
 	}
 	asset := rel.asset(name)
 	if asset == nil {
@@ -253,10 +260,25 @@ func installBundle(zipPath, tmp, bundle string, progress func(string)) error {
 	if err := unzip(zipPath, stage); err != nil {
 		return fmt.Errorf("unpack: %w", err)
 	}
-	// The zip holds LAM.app at its top level (ditto --keepParent).
+	// The zip holds one app at its top level (ditto --keepParent):
+	// LAM.app, or the app under its older name. Whatever it is called,
+	// it goes where the running app is.
 	newApp := filepath.Join(stage, filepath.Base(bundle))
 	if _, err := os.Stat(filepath.Join(newApp, "Contents", "Resources", "lumpy")); err != nil {
-		return fmt.Errorf("the download does not contain %s", filepath.Base(bundle))
+		newApp = ""
+		if entries, err := os.ReadDir(stage); err == nil {
+			for _, e := range entries {
+				if e.IsDir() && strings.HasSuffix(e.Name(), ".app") {
+					if _, err := os.Stat(filepath.Join(stage, e.Name(), "Contents", "Resources", "lumpy")); err == nil {
+						newApp = filepath.Join(stage, e.Name())
+						break
+					}
+				}
+			}
+		}
+		if newApp == "" {
+			return fmt.Errorf("the download does not contain an app")
+		}
 	}
 	if runtime.GOOS == "darwin" {
 		// Files we wrote ourselves carry no quarantine flag, but be sure.

@@ -44,9 +44,13 @@ jobs:
           cp ipad/LAM-iPad-unsigned.ipa .
           cp app/LAM-macOS.zip .
           unzip -p LAM-macOS.zip LAM.app/Contents/Info.plist | grep -A1 CFBundleShortVersionString | grep -q "<string>$VERSION</string>"
+          # The same app in a folder called Lumpy.app, so a copy installed
+          # under the old name (and its updater, which asks for this zip
+          # by name) keeps updating itself.
+          mkdir compat && (cd compat && unzip -q ../LAM-macOS.zip && mv LAM.app Lumpy.app && zip -qry ../Lumpy-macOS.zip Lumpy.app)
           cp bin/lumpy lumpy && chmod +x lumpy
           zip -q lumpy-macos-universal.zip lumpy
-          sha256sum LAM-macOS.zip lumpy-macos-universal.zip LAM-iPad-unsigned.ipa > SHA256SUMS
+          sha256sum LAM-macOS.zip Lumpy-macOS.zip lumpy-macos-universal.zip LAM-iPad-unsigned.ipa > SHA256SUMS
           cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
@@ -56,6 +60,7 @@ jobs:
           generate_release_notes: true
           files: |
             LAM-macOS.zip
+            Lumpy-macOS.zip
             lumpy-macos-universal.zip
             LAM-iPad-unsigned.ipa
             SHA256SUMS
