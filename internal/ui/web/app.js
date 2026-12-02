@@ -3579,7 +3579,34 @@ function mapLayout(m) {
   if (mac) { mac.x = leftEnd + ISL.aisle; mac.y = Math.max(40, (Math.max(...sides.flatMap((sd) => sd.sky)) - ISL.row - 40) / 2 + 40 - mac.h / 2); }
   if (mac && MAP.pos.mac) { mac.x = MAP.pos.mac.x; mac.y = MAP.pos.mac.y; }
   for (const isl of m.islands) islandFrame(isl);
+  separateIslands(m);
   m.buses = busPaths(m);
+}
+// separateIslands keeps islands from lying on top of one another: the
+// packing knows nothing of islands that were put somewhere by hand,
+// and an island's size changes as drives and projects come and go. An
+// island that overlaps another is moved down below it, the one put
+// down most recently staying where it is, until nothing overlaps.
+function separateIslands(m) {
+  const gap = ISL.row;
+  const rank = (isl) => (MAP.isl[isl.id] && MAP.isl[isl.id].t) || 0;
+  const order = m.islands.slice().sort((a, b) => rank(b) - rank(a) || a.y - b.y || a.x - b.x);
+  for (let pass = 0; pass < 12; pass++) {
+    let moved = false;
+    for (let i = 0; i < order.length; i++) {
+      const a = order[i];
+      for (let j = i + 1; j < order.length; j++) {
+        const b = order[j];
+        const overlap = b.x < a.x + a.w + gap && b.x + b.w + gap > a.x && b.y < a.y + a.h + gap && b.y + b.h + gap > a.y;
+        if (!overlap) continue;
+        islandPlace(b, b.x, a.y + a.h + gap);
+        islandFrame(b);
+        if (MAP.isl[b.id]) { MAP.isl[b.id].x = snap(b.x); MAP.isl[b.id].y = snap(b.y); }
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
 }
 // islandSlot is where the i-th member of an island sits when the
 // island's top-left corner is at (x, y): a grid under the header.
@@ -3924,7 +3951,7 @@ function wireMap(m) {
       const single = d.group.length === 1 && !d.isl;
       if (d.moved && d.isl) {
         // The island lands on the grid, and stays there.
-        MAP.isl[d.isl.id] = { x: snap(d.isl.x), y: snap(d.isl.y) };
+        MAP.isl[d.isl.id] = { x: snap(d.isl.x), y: snap(d.isl.y), t: Date.now() };
         mapSave(); renderMap(); return;
       }
       if (d.moved && single && d.n.type === "mac") { MAP.pos.mac = { x: snap(d.n.x), y: snap(d.n.y) }; mapSave(); renderMap(); return; }
