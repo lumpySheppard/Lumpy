@@ -53,7 +53,7 @@ jobs:
           URL=$(sed -n 's/^LUMPY_URL //p' ui.out)
           test -n "$URL"
           BASE=${URL%%/#*}; TOKEN=${URL##*#t=}
-          curl -fsS "$BASE/" | grep -q '<title>Lumpy</title>'
+          curl -fsS "$BASE/" | grep -q '<title>LAM</title>'
           curl -fsS -H "X-Lumpy-Token: $TOKEN" "$BASE/api/state" | grep -q '"drives"'
           test "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/state")" = 403
       - run: ditto -c -k --keepParent dist/LAM.app LAM-macOS.zip
