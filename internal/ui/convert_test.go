@@ -219,14 +219,20 @@ func TestConvertLink(t *testing.T) {
 	s, ts, vols := setup(t)
 	src := filepath.Join(vols, "src.mp4")
 	makeClip(t, src, "160x90")
+	// The two halves yt-dlp leaves when it has no ffmpeg to merge with.
+	video, audio := filepath.Join(vols, "v.mp4"), filepath.Join(vols, "a.m4a")
+	exec.Command(media.FFmpeg(), "-v", "error", "-y", "-i", src, "-an", "-c", "copy", video).Run()
+	exec.Command(media.FFmpeg(), "-v", "error", "-y", "-i", src, "-vn", "-c", "copy", audio).Run()
 	bin := t.TempDir()
 	fake := filepath.Join(bin, "yt-dlp")
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"--version\" ]; then echo 2026.01.01; exit 0; fi\n" +
 		"if [ \"$1\" = \"--dump-single-json\" ]; then echo '{\"title\":\"A test clip\",\"duration\":1,\"height\":90,\"extractor_key\":\"Test\",\"filesize_approx\":12345}'; exit 0; fi\n" +
-		"out=''; dir=''; while [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; if [ \"$1\" = \"-P\" ]; then dir=\"$2\"; fi; shift; done\n" +
+		"out=''; dir=''; url=''; while [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; if [ \"$1\" = \"-P\" ]; then dir=\"$2\"; fi; url=\"$1\"; shift; done\n" +
 		"f=\"$dir/$(printf '%s' \"$out\" | sed 's/%(title).120s/A test clip/; s/%(ext)s/mp4/')\"\n" +
-		"echo 'LUMPY 1000 12345 0'; cp '" + src + "' \"$f\"; echo 'LUMPY 12345 12345 0'; echo \"LUMPYFILE $f\"\n"
+		"echo 'LUMPY 1000 12345 0'\n" +
+		"case \"$url\" in *halves*) cp '" + video + "' \"${f%.mp4}.f399.mp4\"; cp '" + audio + "' \"${f%.mp4}.f140.m4a\";; *) cp '" + src + "' \"$f\";; esac\n" +
+		"echo 'LUMPY 12345 12345 0'; echo \"LUMPYFILE $f\"\n"
 	os.WriteFile(fake, []byte(script), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ytdlpOnce = sync.Once{}
@@ -272,8 +278,28 @@ func TestConvertLink(t *testing.T) {
 	if j := run("download", convertOptions{}); j["state"] != "ok" {
 		t.Fatalf("download: %+v", j)
 	}
-	if _, err := os.Stat(filepath.Join(out, "A test clip_2.mp4")); err == nil {
-		// yt-dlp names the file itself; the stand-in overwrote the kept one, which is fine for the test.
+	// Picture and sound left as two files: joined here, the halves removed.
+	out2 := t.TempDir()
+	body, _ := json.Marshal(convertRequest{Sources: []string{"https://example.com/halves?v=2"}, Preset: "download", Dest: out2})
+	var r struct{ Job int }
+	if code := call(t, s, ts, "POST", "/api/convert", string(body), &r); code != 200 {
+		t.Fatalf("halves: %d", code)
+	}
+	if j := waitJob(t, s, ts, r.Job); j["state"] != "ok" {
+		t.Fatalf("halves: %+v", j)
+	}
+	joined := filepath.Join(out2, "A test clip.mp4")
+	if _, err := os.Stat(joined); err != nil {
+		t.Fatalf("joined file missing: %v", err)
+	}
+	for _, half := range []string{"A test clip.f399.mp4", "A test clip.f140.m4a"} {
+		if _, err := os.Stat(filepath.Join(out2, half)); err == nil {
+			t.Fatalf("%s should have been removed after joining", half)
+		}
+	}
+	probe, _ := exec.Command(media.FFprobePath(), "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", joined).Output()
+	if !strings.Contains(string(probe), "video") || !strings.Contains(string(probe), "audio") {
+		t.Fatalf("joined streams: %q", probe)
 	}
 	_ = io.Discard
 	_ = http.StatusOK
@@ -288,3 +314,4 @@ func anyStrings(v any) []string {
 	}
 	return out
 }
+

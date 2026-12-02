@@ -443,15 +443,25 @@ func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (str
 		return "", fmt.Errorf("yt-dlp is not installed")
 	}
 	before := mediaFilesIn(dir)
-	args := []string{"--no-playlist", "--newline", "--no-warnings", "--no-colors", "--no-mtime",
+	args := []string{"--no-playlist", "--newline", "--no-colors", "--no-mtime"}
+	// yt-dlp merges picture and sound with ffmpeg, which it looks for on
+	// PATH; an app's PATH has no Homebrew in it, so it is told where
+	// ffmpeg is, else it leaves the two halves unmerged without a word.
+	if ff := media.FFmpeg(); ff != "" {
+		args = append(args, "--ffmpeg-location", filepath.Dir(ff))
+	}
+	args = append(args,
 		"--progress-template", "download:LUMPY %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s",
 		"-f", "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b", "--merge-output-format", "mp4",
 		"-P", dir, "-o", "%(title).120s.%(ext)s",
 		"--no-simulate", "--no-quiet", "--print", "after_move:LUMPYFILE %(filepath)s",
-		"--", link}
+		"--", link)
 	rep.Info("yt-dlp %s", strings.Join(quoteArgs(args), " "))
 	cmd := exec.CommandContext(ctx, yd, args...)
 	cmd.Dir = dir
+	if ff := media.FFmpeg(); ff != "" {
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(ff)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -540,6 +550,11 @@ func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (str
 		}
 	}
 	sort.Strings(fresh)
+	// Two halves left unmerged (name.fNNN.mp4 and name.fNNN.m4a):
+	// merge them here, copying the streams.
+	if merged, err := mergeHalves(ctx, dir, fresh, rep); merged != "" || err != nil {
+		return merged, err
+	}
 	if len(fresh) > 0 {
 		found := filepath.Join(dir, fresh[len(fresh)-1])
 		rep.Info("Taking %s", fresh[len(fresh)-1])
@@ -555,6 +570,46 @@ func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (str
 	}
 	rep.Info("Media files in %s now: %s", dir, strings.Join(names, " | "))
 	return "", fmt.Errorf("yt-dlp finished but left no new media file in %s", dir)
+}
+
+var halfRe = regexp.MustCompile(`^(.*)\.f\d+\.(mp4|m4a|webm|mkv|opus|mp3|aac)$`)
+
+// mergeHalves joins a picture-only and a sound-only file yt-dlp left
+// behind (name.f399.mp4 and name.f140.m4a) into name.mp4 with ffmpeg,
+// streams copied, and removes the halves. "" when there is no such
+// pair among names.
+func mergeHalves(ctx context.Context, dir string, names []string, rep *job.Report) (string, error) {
+	stems := map[string][]string{}
+	for _, n := range names {
+		if m := halfRe.FindStringSubmatch(n); m != nil {
+			stems[m[1]] = append(stems[m[1]], n)
+		}
+	}
+	for stem, parts := range stems {
+		if len(parts) != 2 {
+			continue
+		}
+		ff := media.FFmpeg()
+		if ff == "" {
+			return "", fmt.Errorf("yt-dlp left the picture and the sound as two files and ffmpeg is not installed to join them")
+		}
+		out := uniquePath(filepath.Join(dir, stem+".mp4"))
+		rep.Info("Joining %s and %s", parts[0], parts[1])
+		args := []string{"-v", "error", "-nostdin", "-y", "-i", filepath.Join(dir, parts[0]), "-i", filepath.Join(dir, parts[1]), "-c", "copy", "-map", "0:v:0?", "-map", "1:a:0?", "-map", "0:a:0?", "-map", "1:v:0?", "-movflags", "+faststart", out}
+		cmd := exec.CommandContext(ctx, ff, args...)
+		var errs strings.Builder
+		cmd.Stderr = &limitedWriter{w: &errs, limit: 16 << 10}
+		if err := cmd.Run(); err != nil {
+			os.Remove(out)
+			return "", fmt.Errorf("joining the halves: %s", lastLine(errs.String()))
+		}
+		for _, p := range parts {
+			os.Remove(filepath.Join(dir, p))
+		}
+		rep.Info("Joined into %s", filepath.Base(out))
+		return out, nil
+	}
+	return "", nil
 }
 
 // mediaFilesIn is the set of video and audio files directly in dir,
