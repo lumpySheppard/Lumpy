@@ -402,7 +402,7 @@ func (s *Server) convertOne(ctx context.Context, rep *job.Report, nth, src strin
 		dir := dest
 		if dir == "" {
 			home, _ := os.UserHomeDir()
-			dir = filepath.Join(home, "Downloads", "Lumpy")
+			dir = filepath.Join(home, "Downloads", "LAM")
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return "", err

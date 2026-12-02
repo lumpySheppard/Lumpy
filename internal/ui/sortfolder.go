@@ -178,8 +178,15 @@ func phraseGroups(stems map[string]string, min int) map[string]string {
 				seen[key] = true
 				c := cands[key]
 				if c == nil {
-					c = &cand{key: key, shown: strings.Join(shown[i:i+n], " "), files: map[string]bool{}}
+					c = &cand{key: key, files: map[string]bool{}}
 					cands[key] = c
+				}
+				// The folder takes the spelling from the file names: a
+				// capitalised one where any file has it, else the first
+				// by name, so the choice never depends on map order.
+				form := strings.Join(shown[i:i+n], " ")
+				if c.shown == "" || (betterForm(form, c.shown)) {
+					c.shown = form
 				}
 				c.files[file] = true
 			}
@@ -220,6 +227,17 @@ func phraseGroups(stems map[string]string, min int) map[string]string {
 		}
 	}
 	return out
+}
+
+// betterForm says whether a is a better spelling for a folder than b:
+// a capital first letter wins, then plain alphabetical order.
+func betterForm(a, b string) bool {
+	ca := len(a) > 0 && unicode.IsUpper([]rune(a)[0])
+	cb := len(b) > 0 && unicode.IsUpper([]rune(b)[0])
+	if ca != cb {
+		return ca
+	}
+	return a < b
 }
 
 // folderTidyPlan reads the files directly in root and says where each

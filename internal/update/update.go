@@ -1,5 +1,5 @@
-// Package update checks GitHub Releases for a newer Lumpy and installs
-// it in place: the whole Lumpy.app when running from the app, or the bare
+// Package update checks GitHub Releases for a newer LAM and installs
+// it in place: the whole LAM.app when running from the app, or the bare
 // `lumpy` binary otherwise.
 package update
 
@@ -36,7 +36,7 @@ func init() {
 }
 
 const (
-	appAsset = "Lumpy-macOS.zip"
+	appAsset = "LAM-macOS.zip"
 	binAsset = "lumpy-macos-universal.zip"
 	sumsFile = "SHA256SUMS"
 )
@@ -150,7 +150,7 @@ func parts(v string) [3]int {
 
 // Target is what gets replaced.
 type Target struct {
-	// Bundle is the Lumpy.app folder when the running binary is inside
+	// Bundle is the LAM.app folder when the running binary is inside
 	// one; then the whole app is replaced.
 	Bundle string
 	// Exe is the running binary, replaced on its own when there is no
@@ -176,7 +176,7 @@ func Detect() (Target, error) {
 		exe = real
 	}
 	t := Target{Exe: exe}
-	// …/Lumpy.app/Contents/Resources/lumpy
+	// …/LAM.app/Contents/Resources/lumpy
 	if res := filepath.Dir(exe); filepath.Base(res) == "Resources" {
 		if contents := filepath.Dir(res); filepath.Base(contents) == "Contents" {
 			if app := filepath.Dir(contents); strings.HasSuffix(app, ".app") {
@@ -253,7 +253,7 @@ func installBundle(zipPath, tmp, bundle string, progress func(string)) error {
 	if err := unzip(zipPath, stage); err != nil {
 		return fmt.Errorf("unpack: %w", err)
 	}
-	// The zip holds Lumpy.app at its top level (ditto --keepParent).
+	// The zip holds LAM.app at its top level (ditto --keepParent).
 	newApp := filepath.Join(stage, filepath.Base(bundle))
 	if _, err := os.Stat(filepath.Join(newApp, "Contents", "Resources", "lumpy")); err != nil {
 		return fmt.Errorf("the download does not contain %s", filepath.Base(bundle))

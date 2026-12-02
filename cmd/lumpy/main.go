@@ -19,7 +19,7 @@ import (
 	"github.com/lumpysheppard/lumpy/internal/job"
 )
 
-var version = "0.7.48"
+var version = "0.8.0"
 
 const usage = `Lumpy copies camera cards and drives to backup drives, verifies every copy,
 and keeps a library of every drive it has seen.
@@ -72,7 +72,7 @@ Status page for coworkers (set up in the app under Settings):
 
 Updates:
   lumpy update                    Install the latest release over this copy
-                                  (Lumpy.app when run from the app). Quit and
+                                  (LAM.app when run from the app). Quit and
                                   reopen Lumpy afterwards.
   lumpy update check              Only say whether a newer version exists.
   lumpy update token TOKEN        Save a GitHub token for reading releases
@@ -84,7 +84,7 @@ Background agent (logs every drive you plug in, runs queued checks):
 App:
   lumpy ui [--port N] [--no-browser]
       Open Lumpy's drive library and offload screens in your browser.
-      (Lumpy.app shows the same screens in its own window.)
+      (LAM.app shows the same screens in its own window.)
 
 Options:
   --report FILE   also write the output to FILE (any command)
@@ -215,7 +215,7 @@ func run(args []string) int {
 	fs.StringVar(&c.folder, "folder", "", "folder on the destination (project transfer)")
 	fs.IntVar(&c.port, "port", 0, "port for `lumpy ui` (default: any free port)")
 	fs.BoolVar(&c.noBrowser, "no-browser", false, "do not open a browser (ui)")
-	fs.BoolVar(&c.appMode, "app", false, "run for Lumpy.app (ui)")
+	fs.BoolVar(&c.appMode, "app", false, "run for LAM.app (ui)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return 2

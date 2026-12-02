@@ -13,11 +13,11 @@ using your usual offload tool for real work until these tests pass.
   over 4 GB is a useful extra).
 - Two drives with free space. Note each one's format (Disk Utility →
   select the drive → format, e.g. APFS, exFAT, Mac OS Extended).
-- Lumpy.app from the latest CI run (**Lumpy-macOS**), moved to
+- LAM.app from the latest CI run (**LAM-macOS**), moved to
   Applications, then in Terminal:
   ```sh
-  xattr -dr com.apple.quarantine /Applications/Lumpy.app
-  sudo ln -sf /Applications/Lumpy.app/Contents/Resources/lumpy /usr/local/bin/lumpy
+  xattr -dr com.apple.quarantine /Applications/LAM.app
+  sudo ln -sf /Applications/LAM.app/Contents/Resources/lumpy /usr/local/bin/lumpy
   ```
 
 Write down anything that looks wrong, slow or confusing. For problems, the
@@ -338,7 +338,7 @@ in the top bar.
 2. **Install 0.6.0**, then watch Activity.
 
 **Expect:** download with a progress line, *Checksum OK*, *Replacing
-/Applications/Lumpy.app*, then *installed*. The top bar says *relaunch
+/Applications/LAM.app*, then *installed*. The top bar says *relaunch
 to finish*; **Relaunch Lumpy** quits and reopens the app, which now
 reports the new version in Settings. Drives, labels, projects and clip
 metadata are all still there.

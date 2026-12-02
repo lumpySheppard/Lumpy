@@ -65,7 +65,7 @@ func fakeGitHub(t *testing.T, needToken bool, appZip, binZip []byte, sums string
 		switch r.URL.Path {
 		case "/repos/" + Repo + "/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":"v0.9.0","body":"Faster offloads","html_url":"https://example/rel","published_at":"2026-10-14T10:00:00Z","assets":[
-				{"name":"Lumpy-macOS.zip","url":"%s/assets/1","size":%d},
+				{"name":"LAM-macOS.zip","url":"%s/assets/1","size":%d},
 				{"name":"lumpy-macos-universal.zip","url":"%s/assets/2","size":%d},
 				{"name":"SHA256SUMS","url":"%s/assets/3","size":%d}]}`, ts.URL, len(appZip), ts.URL, len(binZip), ts.URL, len(sums))
 		case "/assets/1", "/assets/2", "/assets/3":
@@ -92,7 +92,7 @@ func TestCheckAndInstallBundle(t *testing.T) {
 	appZip := zipOf(map[string]string{"Lumpy.app/": "", "Lumpy.app/Contents/": "", "Lumpy.app/Contents/Resources/": "",
 		"Lumpy.app/Contents/Resources/lumpy": "#!/bin/sh\necho lumpy 0.9.0\n", "Lumpy.app/Contents/Info.plist": "<plist/>"})
 	binZip := zipOf(map[string]string{"lumpy": "#!/bin/sh\necho lumpy 0.9.0\n"})
-	sums := sum(appZip) + "  Lumpy-macOS.zip\n" + sum(binZip) + "  lumpy-macos-universal.zip\n"
+	sums := sum(appZip) + "  LAM-macOS.zip\n" + sum(binZip) + "  lumpy-macos-universal.zip\n"
 	ts := fakeGitHub(t, true, appZip, binZip, sums)
 	defer ts.Close()
 	BaseURL = ts.URL
@@ -154,7 +154,7 @@ func TestCheckAndInstallBundle(t *testing.T) {
 func TestInstallRefusesBadChecksum(t *testing.T) {
 	appZip := zipOf(map[string]string{"Lumpy.app/Contents/Resources/lumpy": "new"})
 	binZip := zipOf(map[string]string{"lumpy": "new"})
-	sums := strings.Repeat("0", 64) + "  Lumpy-macOS.zip\n" + strings.Repeat("0", 64) + "  lumpy-macos-universal.zip\n"
+	sums := strings.Repeat("0", 64) + "  LAM-macOS.zip\n" + strings.Repeat("0", 64) + "  lumpy-macos-universal.zip\n"
 	ts := fakeGitHub(t, false, appZip, binZip, sums)
 	defer ts.Close()
 	BaseURL = ts.URL

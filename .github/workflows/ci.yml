@@ -28,7 +28,7 @@ jobs:
       - run: go test -race ./...
 
   # One macOS job does everything that needs a Mac: the tests on macOS,
-  # Lumpy.app, the bare binary, and the smoke test of the engine. One
+  # LAM.app, the bare binary, and the smoke test of the engine. One
   # job instead of three means one place in the macOS runner queue.
   app:
     runs-on: macos-latest
@@ -38,17 +38,17 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -race ./...
-      - name: Build Lumpy.app
+      - name: Build LAM.app
         run: macos/build-app.sh
       - name: Check the bundle
         run: |
-          codesign --verify --verbose dist/Lumpy.app
-          dist/Lumpy.app/Contents/Resources/lumpy version
-          plutil -lint dist/Lumpy.app/Contents/Info.plist
+          codesign --verify --verbose dist/LAM.app
+          dist/LAM.app/Contents/Resources/lumpy version
+          plutil -lint dist/LAM.app/Contents/Info.plist
       - name: Smoke-test the engine the app starts
         run: |
           export LUMPY_HOME="$RUNNER_TEMP/lumpy-home"
-          (sleep 5; echo) | dist/Lumpy.app/Contents/Resources/lumpy ui --app > ui.out &
+          (sleep 5; echo) | dist/LAM.app/Contents/Resources/lumpy ui --app > ui.out &
           sleep 2
           URL=$(sed -n 's/^LUMPY_URL //p' ui.out)
           test -n "$URL"
@@ -56,17 +56,17 @@ jobs:
           curl -fsS "$BASE/" | grep -q '<title>Lumpy</title>'
           curl -fsS -H "X-Lumpy-Token: $TOKEN" "$BASE/api/state" | grep -q '"drives"'
           test "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/state")" = 403
-      - run: ditto -c -k --keepParent dist/Lumpy.app Lumpy-macOS.zip
+      - run: ditto -c -k --keepParent dist/LAM.app LAM-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: Lumpy-macOS
-          path: Lumpy-macOS.zip
+          name: LAM-macOS
+          path: LAM-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
           name: lumpy-macos-universal
-          path: dist/Lumpy.app/Contents/Resources/lumpy
+          path: dist/LAM.app/Contents/Resources/lumpy
 
-  # Lumpy for iPad: the engine bound into a framework and the app built
+  # LAM for iPad: the engine bound into a framework and the app built
   # unsigned, to prove the Swift and the binding compile. Installing it
   # needs Xcode on a Mac with an Apple ID (see ios/build.sh).
   ios:
@@ -81,6 +81,6 @@ jobs:
       - run: ios/build.sh --archive
       - uses: actions/upload-artifact@v4
         with:
-          name: Lumpy-iPad
-          path: ios/build/Lumpy-iPad-unsigned.ipa
+          name: LAM-iPad
+          path: ios/build/LAM-iPad-unsigned.ipa
           if-no-files-found: error

@@ -1,4 +1,4 @@
-# Lumpy for iPad. XcodeGen turns this into Lumpy.xcodeproj:
+# LAM for iPad. XcodeGen turns this into Lumpy.xcodeproj:
 #   ios/build.sh
 # then open ios/Lumpy.xcodeproj in Xcode, set your team under Signing,
 # and run it on the iPad.
@@ -14,13 +14,14 @@ targets:
     platform: iOS
     sources:
       - path: Lumpy
+      - path: Assets.xcassets
     dependencies:
       - framework: Mobile.xcframework
         embed: true
     info:
       path: Lumpy/Info.plist
       properties:
-        CFBundleDisplayName: Lumpy
+        CFBundleDisplayName: LAM
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "1"
         UILaunchScreen: {}
@@ -33,8 +34,9 @@ targets:
           NSAllowsLocalNetworking: true
     settings:
       base:
-        MARKETING_VERSION: "0.7.48"
+        MARKETING_VERSION: "0.8.0"
         TARGETED_DEVICE_FAMILY: "2"
         SWIFT_VERSION: "5.9"
         PRODUCT_BUNDLE_IDENTIFIER: com.lumpy.ipad
         CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

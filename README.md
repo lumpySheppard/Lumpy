@@ -1,6 +1,7 @@
-# Lumpy
+# LAM
 
-A macOS command-line tool for backing up camera cards and shoot drives and
+LAM (formerly Lumpy; the command is still `lumpy` and the library still
+lives in `~/Library/Application Support/Lumpy`) is a macOS command-line tool for backing up camera cards and shoot drives and
 proving every copy is intact.
 
 - **Offload** a card to two or more drives at once. The source is read a
@@ -12,7 +13,7 @@ proving every copy is intact.
   every copy.
 - **Record** the result as an [ASC MHL](https://theasc.com/society/ascmitc/asc-media-hash-list)
   manifest (the industry-standard media hash list) in an `ascmhl` folder
-  inside each copy. Lumpy's manifests are tested against the ASC's own XML
+  inside each copy. LAM's manifests are tested against the ASC's own XML
   schema and its reference `ascmhl` tool.
 - **Re-check** a drive later against its manifest, or **compare** two copies
   that have no manifest.
@@ -20,7 +21,7 @@ proving every copy is intact.
   progress, plus the same features on the command line.
 - **Projects**: the folders that hold one job, on one drive or many, and
   how well they are backed up anywhere in the library: bytes with two or
-  more copies, sole copies, and files with no checksum yet. Lumpy plans the
+  more copies, sole copies, and files with no checksum yet. LAM plans the
   copies that get every file onto two drives, using free space on any drive
   (or the drives you choose), and runs each step from the app.
 - **Keep a drive library**: every drive you plug in is logged with its files
@@ -41,12 +42,12 @@ proving every copy is intact.
 
 ### The app
 
-Download **Lumpy-macOS** from the latest [CI run](../../actions/workflows/ci.yml),
-unzip it, and move `Lumpy.app` to Applications. It isn't notarized yet, so
+Download **LAM-macOS** from the latest [CI run](../../actions/workflows/ci.yml),
+unzip it, and move `LAM.app` to Applications. It isn't notarized yet, so
 the first time, clear the download flag before opening it:
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/Lumpy.app
+xattr -dr com.apple.quarantine /Applications/LAM.app
 ```
 
 The app has four tabs:
@@ -56,7 +57,7 @@ The app has four tabs:
   (removable media, an SD or CFexpress slot, or a camera's folder layout),
   which get formatted and reused: those show up with a **Log now** button
   and are logged only when you press it. Network volumes are never listed.
-- **Logged**: every drive Lumpy has seen, as cards or a list, grouped by
+- **Logged**: every drive LAM has seen, as cards or a list, grouped by
   project (click a group's header to fold it away), with capacity,
   labels (display name, client, project, contact, notes, color), backup
   status and last check. Search finds drives by any label and files by name
@@ -75,7 +76,7 @@ The app has four tabs:
 The command-line tool is inside the app. To use it in Terminal:
 
 ```sh
-sudo ln -sf /Applications/Lumpy.app/Contents/Resources/lumpy /usr/local/bin/lumpy
+sudo ln -sf /Applications/LAM.app/Contents/Resources/lumpy /usr/local/bin/lumpy
 ```
 
 `lumpy ui` opens the same screens in a browser instead.
@@ -128,7 +129,7 @@ How a copy is made safe, step by step:
 - Files are written under a temporary name and only renamed once flushed to
   the drive, so an interrupted offload (Ctrl-C, unplugged drive) never
   leaves a half-written clip under its real name.
-- Lumpy refuses to start if a destination doesn't have room, or if a
+- LAM refuses to start if a destination doesn't have room, or if a
   destination is inside the source.
 - `.DS_Store`, `.Spotlight-V100`, `.Trashes`, `.fseventsd` and similar
   macOS housekeeping files are skipped. Empty folders are recreated, since
@@ -184,21 +185,21 @@ click a plugged-in drive and its lead lights; click the Mac and all of
 them do. Double-click a
 drive for its details, a project for its page. Drag to pan, ⌘ + scroll
 to zoom, drag a drive out of its island to take it out of the project
-(Lumpy asks first) or onto another project's island to add it there,
+(LAM asks first) or onto another project's island to add it there,
 drag a drive within its island to put it in a different place (the
 others slide over, the way icons do on a phone's home screen, and the
 order is kept), drag an island by its header or its background to move
-it (it lands on the grid, and Lumpy remembers; the "Not in a project"
+it (it lands on the grid, and LAM remembers; the "Not in a project"
 island moves too), **Fit** to see everything, **Arrange** to put every
 island and every node back.
 
 ### Drive library
 
 A drive is known by its volume UUID (APFS, HFS+), so renaming it in
-the Finder changes nothing in Lumpy; the new name shows after the next
+the Finder changes nothing in LAM; the new name shows after the next
 look. A format with no volume UUID (exFAT, FAT32) is known by its
 partition's GUID instead, which also survives a rename, and a drive
-Lumpy once knew by its name and size is carried over to that the next
+LAM once knew by its name and size is carried over to that the next
 time it is seen. Only a card on an MBR disk is still known by name
 and size; renaming one makes a new drive. Should a drive come back as
 a stranger anyway, its details offer **Renamed?** against any logged
@@ -213,11 +214,11 @@ when it is plugged in, and a ring showing how full it is: pale until
 70%, yellow after, red in the last 10%. Cards are tinted with the
 project's colour. A plugged-in drive has an **Eject** button on its
 card, in its details and on the map, which unmounts it the way the
-Finder does so it can be unplugged; Lumpy refuses while one of its own
+Finder does so it can be unplugged; LAM refuses while one of its own
 jobs is still reading or writing the drive, and says so when something
 else has files open on it.
 
-Lumpy keeps a library of every drive it has seen in
+LAM keeps a library of every drive it has seen in
 `~/Library/Application Support/Lumpy/catalog.db`. Drives are recognised by
 their volume UUID, so a renamed drive is still the same drive, and two cards
 both called `Untitled` are kept apart.
@@ -237,7 +238,7 @@ System Settings → Privacy & Security → Full Disk Access stops the question.
 Its log is `~/Library/Logs/Lumpy/agent.log`.
 
 Offloads are recorded too: the card and every destination get the checksums
-Lumpy just verified, so their files count as proven copies straight away.
+LAM just verified, so their files count as proven copies straight away.
 
 ```sh
 lumpy drives                    # every drive, when it was last seen and checked
@@ -274,11 +275,11 @@ of drives, two by default. The project page shows:
   drive's index to pick a folder. On a drive's Details page, the **+** on
   any folder in the file browser does the same.
 - **Files with too few copies**, by folder.
-- Each folder can be marked a **backup drive** (the plan then copies only onto backup drives, and files found only in a backup folder are left alone), can **leave sub-folders out** (scratch, drafts, renders), and says where its **copies go**: where the project already has a folder on the destination drive, copies land there at the same relative paths (`01_1TB/09_OUTPUT/Final/x.mov` becomes `BS_8TB/Project Backup/Job/09_OUTPUT/Final/x.mov`). Lumpy works the pairing out from the project's folders and lets you override it per folder.
+- Each folder can be marked a **backup drive** (the plan then copies only onto backup drives, and files found only in a backup folder are left alone), can **leave sub-folders out** (scratch, drafts, renders), and says where its **copies go**: where the project already has a folder on the destination drive, copies land there at the same relative paths (`01_1TB/09_OUTPUT/Final/x.mov` becomes `BS_8TB/Project Backup/Job/09_OUTPUT/Final/x.mov`). LAM works the pairing out from the project's folders and lets you override it per folder.
 - **Back up onto**: where the plan may put copies. By default any drive in
   the library with room; or only the drives you tick.
 - **Plan to reach 2 copies**: the copies that would fix it, grouped into
-  steps of "from this drive to that drive". Lumpy prefers destinations
+  steps of "from this drive to that drive". LAM prefers destinations
   that are plugged in now, keeps the number of drive pairs small, keeps
   2 GB free on every drive, and never copies a file onto a drive that
   already holds it. If no drive has room for something, it says how much
@@ -380,7 +381,7 @@ so and gives the `brew install` line.
 ### Stills and raws without Resolve
 
 Previews (the Filmstrip, a clip's details, duplicates in Space) are
-made by Lumpy itself for JPEG, PNG and GIF, for **DPX** frames
+made by LAM itself for JPEG, PNG and GIF, for **DPX** frames
 (DaVinci Resolve's gallery stills and film scans: 8, 10, 12 and 16-bit
 RGB, log stills brought up to a viewable picture) and for **DNG** and
 other camera raws that carry a developed preview inside (Adobe's and
@@ -400,7 +401,7 @@ no frame; stills do.
 
 ### Drive health
 
-With smartmontools installed (`brew install smartmontools`), Lumpy
+With smartmontools installed (`brew install smartmontools`), LAM
 reads each plugged-in drive's own health report (SMART) once a day and
 shows it under **Drive health** on the drive's sheet: the drive's
 verdict, hours powered on, temperature, reallocated and pending
@@ -416,7 +417,7 @@ alone would look bad.
 
 ### Notifications
 
-When an offload, transfer or check ends, Lumpy posts a macOS
+When an offload, transfer or check ends, LAM posts a macOS
 notification with how it went ("Done in 4m 12s", or the number of
 problems); rescans and metadata reads only when something went wrong.
 Settings → Notifications turns it off or keeps it to problems, and takes
@@ -430,8 +431,8 @@ asks for permission, like any app.
 A spinning drive that nothing touches for a few minutes is spun down,
 by macOS or by its own firmware, and the next read waits ten seconds
 for it to come back, or finds it gone. Settings → Drives → **Keep
-spinning drives awake while Lumpy is open** does what Amphetamine's
-Drive Alive does: on a timer (every minute to every 10 minutes) Lumpy
+spinning drives awake while LAM is open** does what Amphetamine's
+Drive Alive does: on a timer (every minute to every 10 minutes) LAM
 writes and removes a tiny file, `.lumpy-awake`, at the root of every
 plugged-in hard drive and RAID, so none goes idle long enough. SSDs and
 camera cards don't spin and are left alone, as is a drive that is
@@ -441,8 +442,8 @@ being kept awake, and the map's legend too, and the menu bar panel has
 the same two switches, so it can be turned on for a long copy and off
 again without opening the app. Drives can only be kept
 awake while the Mac is: **Keep the Mac awake too** runs macOS's
-`caffeinate` while Lumpy is open, so the Mac never idle-sleeps (the
-display still can), and it stops the moment Lumpy quits.
+`caffeinate` while LAM is open, so the Mac never idle-sleeps (the
+display still can), and it stops the moment LAM quits.
 
 ### Starting up
 
@@ -475,7 +476,7 @@ longer.
 lumpy drive verify SHUTTLE_1
 ```
 
-If the drive is plugged in, Lumpy re-reads every file and compares it with
+If the drive is plugged in, LAM re-reads every file and compares it with
 the library, reporting files that changed, were damaged, or disappeared. If
 it's on a shelf, the check is **queued**: the agent runs it the next time
 the drive is mounted and posts a notification when it's done (or tells you
@@ -491,7 +492,7 @@ are gone anyway.)
 
 ### Clips and metadata
 
-While a card is offloaded, Lumpy reads each clip's container headers
+While a card is offloaded, LAM reads each clip's container headers
 (never the picture data, so it costs nothing noticeable) and records what
 post will ask about: codec, frame size, frame rate, duration, start
 timecode (drop-frame aware), audio codec, channels, sample rate and bit
@@ -549,9 +550,9 @@ size.
 In a browser (`lumpy ui`), the page's own video element plays instead,
 with the same transport.
 Playback itself is macOS's
-(whatever QuickTime Player plays, Lumpy plays); RED, BRAW, ARRIRAW and
+(whatever QuickTime Player plays, LAM plays); RED, BRAW, ARRIRAW and
 Canon RAW have no player or frame, because decoding them needs each
-maker's own SDK, which is not something Lumpy can ship.
+maker's own SDK, which is not something LAM can ship.
 
 ### Pull shots from an edit
 
@@ -563,7 +564,7 @@ XML, an EDL, or a plain list of clip names) and matches every clip
 against the whole library, every drive, plugged in or not. An edit cut
 on proxies still points at the raws: `A001_C003_proxy.mp4` finds
 `A001_C003.braw`, and a RED chunk finds its whole .RDC folder. Each
-clip shows the copy Lumpy would pull (originals before proxies, camera
+clip shows the copy LAM would pull (originals before proxies, camera
 formats before transcodes) with a menu of the other copies, a
 **proxy** badge when nothing better was found, and which drives to
 plug in. Choose a folder and a name and **Copy**: one verified job per
@@ -577,7 +578,7 @@ the clipboard and **Save list…** writes a CSV (clip, path, drive,
 plugged in), for Resolve, Premiere or whoever asked. **Relink in
 DaVinci Resolve** goes one further: with Resolve open on the project
 and *Preferences → System → General → External scripting using* set to
-*Local*, Lumpy asks Resolve to replace each media pool clip with its
+*Local*, LAM asks Resolve to replace each media pool clip with its
 original, keeping every timeline use, so a cut made on proxies points
 at the raws without a copy. It needs `python3` on the Mac (Xcode's
 command line tools provide one). Activity shows each clip relinked, and
@@ -588,7 +589,7 @@ which were skipped because their drive isn't plugged in.
 A feature that grew across many drives before there was a standard (a
 day here, its mirror there, a third copy of half of it somewhere else,
 a day with no copy at all) is planned into a clean shape from the
-project page: **Consolidate…**. Lumpy matches every file by content
+project page: **Consolidate…**. LAM matches every file by content
 across every drive in the project, so a shooting day is one row
 however its folders are named (`DAY 10` on one drive and `Day Ten
 backup` on another are the same day, and the row says so), with the
@@ -599,7 +600,7 @@ across the lot). The days then run in order through **pairs**: each
 pair is one primary drive and its one mirror, holding a consecutive
 range (Drive1 and Drive1b hold reel01 to reel18, Drive2 and Drive2b
 the next run), so the shape is one pair per range rather than a web.
-Lumpy proposes the pairs (each range on the drive already holding the
+LAM proposes the pairs (each range on the drive already holding the
 most of its first day, as long as it has room for the rest; the
 mirror the drive holding the most of the range with room for the
 rest, preferring one with no other part in the plan) and every pair
@@ -618,7 +619,7 @@ plan yet; it is the plan to look at.
 A project that didn't follow the house structure (a quick edit, a
 drive someone else laid out, a short from before the template) gets
 sorted into it from the project page: **Tidy up…**, choose the
-template, **Look**. Lumpy classifies every file under the project's
+template, **Look**. LAM classifies every file under the project's
 folders on the plugged-in drives and shows the plan as groups. A
 video is a **camera original** (Online) when it is RAW or MXF, named
 the way a camera names clips (A001_C001, Z002C056_26091608_CANON,
@@ -670,7 +671,7 @@ cards (a name pattern such as `A*, B*`, or every card), and where each
 goes: a drive and a folder on it, with `{date}` for today, `{day}` for
 `Day_MMDD` and `{year}` filled in; the card's own folder is made inside
 each, as an offload always does. From then on,
-when a card is plugged in, Lumpy posts a notification and the app
+when a card is plugged in, LAM posts a notification and the app
 shows an offer: what is on the card and the folders it would go to,
 with **Offload now** and **Not now**. With **Offload without asking**
 on, and every destination drive plugged in, the offload simply starts,
@@ -681,7 +682,7 @@ are still never logged by themselves; the offload records them.
 ### New project folder
 
 **Projects → New project folder…** makes a job's folders from a
-template: the **Blue Sheep Films** template ships inside Lumpy (nine
+template: the **Blue Sheep Films** template ships inside LAM (nine
 numbered folders with their subfolders and notes; it is written out
 beside the library) and is listed first, then the Post Haste templates
 on this Mac (any `.pht` in Post Haste's Templates folder), or choose
@@ -690,7 +691,7 @@ Project Number, Client, Project Name, Date and Editor; the folder is
 named by a pattern with those tokens (`[Project Number]_[Client]_
 [Project Name]_[Date]_[Editor]` by default, with a live preview) and
 tokens in the template's own file and folder names and small text
-files are filled in too. Choose where it goes, and whether Lumpy should
+files are filled in too. Choose where it goes, and whether LAM should
 make a project of it (with the copies wanted). The folder is created as
 a job, the drive is logged, and the new project opens. The number steps
 on and the client, editor, destination and template are remembered.
@@ -699,7 +700,7 @@ on and the client, editor, destination and template are remembered.
 
 Post keeps camera originals in an **Online** folder and the proxies cut
 from them in an **Offline** folder beside it (any spelling: `Online`,
-`00_ONLINE`, `Online footage`). Lumpy pairs the two wherever they sit on
+`00_ONLINE`, `Online footage`). LAM pairs the two wherever they sit on
 a drive and shows, on the project page and in the drive's details, how
 many originals have a proxy, which still need one, and how big those
 are. **Copy list** puts the names of the unproxied clips on the
@@ -708,10 +709,10 @@ video with the same name, with or without a `_proxy`, `_prx`, `S03` or
 `_1` suffix, is anywhere in the Offline folder; RED clips count once,
 not per chunk.
 
-**Make proxies via Resolve** renders the ones that are missing. Lumpy
+**Make proxies via Resolve** renders the ones that are missing. LAM
 cannot decode RAW itself (Canon RAW, BRAW, R3D and ARRIRAW each need
 the maker's own SDK), but DaVinci Resolve decodes them all and its
-scripting API renders, so Lumpy uses Resolve as the transcoder: it
+scripting API renders, so LAM uses Resolve as the transcoder: it
 makes a throwaway project in Resolve, imports each original, gives it
 a timeline at its own size and frame rate, renders **ProRes 422
 Proxy** at half size (or quarter, or full) named like the original
@@ -734,7 +735,7 @@ Pro or FCP 7 XML, a CMX 3600 EDL, or a plain list of clip names (one
 per line, or a CSV with a file-name column). Pick several at once
 (⌘-click in the file dialog) or add them one at a time with **Add
 another export…**; each shows as a chip with an × to leave it out
-again. A clip any of them uses is kept. Lumpy matches the clips the
+again. A clip any of them uses is kept. LAM matches the clips the
 edits refer to against every video, audio and still in the project's
 folders and shows what is used, what isn't (by folder, with sizes), and
 what the edit refers to that isn't in the project at all (stock, music,
@@ -751,7 +752,7 @@ which asks first. Every drive involved must be plugged in. Both run as
 jobs in Activity, and the library follows the files: moved clips keep
 their checksums and metadata at the new path, trashed ones are
 forgotten. The Trash is the Mac's own, so nothing is gone until you
-empty it. The first time, macOS may ask whether Lumpy may control the
+empty it. The first time, macOS may ask whether LAM may control the
 Finder, which is how files reach the Trash.
 
 ### Space
@@ -766,9 +767,9 @@ crumbs at the top of the list jump anywhere. Every row carries a verdict from wh
 sits: **safe to clear** (an app makes it again), **look first** (your
 own files, downloads, apps) or **critical** (macOS, an app's data,
 keychains, mail, Photos). Tick what should go and **Move to the
-Trash**, and before anything goes Lumpy looks at each item properly:
+Trash**, and before anything goes LAM looks at each item properly:
 where it sits, when it last changed, whether a running app has it
-open, whether it is a folder of a Lumpy project, and whether the
+open, whether it is a folder of a LAM project, and whether the
 library holds a copy; critical items come unticked. Then it goes
 through the Finder, so it can be put back, and the rings update. A
 folder of pictures or clips (a DPX sequence, a folder of JPEGs) gets
@@ -785,7 +786,7 @@ row (and each tile) has **Rename**, **Move to…** (a folder picker of
 the whole measured place, an instant move on the same disk) and a
 **Tag colour** menu of the Finder's seven colours. Tags are the
 Finder's own, in the attribute it reads and writes, so a red clip
-tagged in Lumpy is red in the Finder and the Files app, and a tag
+tagged in LAM is red in the Finder and the Files app, and a tag
 set there shows as a dot before the name here. Everything moved or
 renamed is measured again, so the rings stay true. On the iPad
 these row actions are always showing, sized for a finger.
@@ -801,7 +802,7 @@ on the same disk, instantly; the **+** beside any folder makes a
 new one inside it first. **Undo** puts the last move back. What is
 ticked can also go to the Trash from the button above. The list
 shows as thumbnails by default (**List / Thumbnails** switches), and
-a tap on any picture opens the preview inside Lumpy, with ← → or a
+a tap on any picture opens the preview inside LAM, with ← → or a
 swipe to step through everything listed, so no other app has to open.
 PDFs preview too, first page. On the iPad the pictures come from
 the same renderer the Files app uses, so HEIC, clips, PDFs and raws
@@ -834,7 +835,7 @@ zips a lab sent whose files are already unpacked, ready to go.
 
 **Unpack** is on every archive in Folders and Move files: zip, 7z,
 rar, tar (plain, gzip, bzip2 or xz) and a lone .gz, all opened by
-Lumpy itself, so on the iPad, where the Files app opens only zips,
+LAM itself, so on the iPad, where the Files app opens only zips,
 what a lab or a client sends still opens. It looks inside first:
 how many files, how big, and where they would land, which is the
 archive's own folder when everything in it sits under one folder,
@@ -851,7 +852,7 @@ scrolls under them; a bar at the bottom carries what is ticked, with
 Move… and Delete…; a moved file says where it went for a moment,
 since the grid is by size and it keeps its spot; a clip plays in the
 preview, and one the viewer cannot play opens in the system's own
-player inside Lumpy, as can any file with **Open**. What Lumpy sees
+player inside LAM, as can any file with **Open**. What LAM sees
 is what iOS grants it: other apps and the system stay out of any
 app's reach, and the page says so.
 
@@ -871,11 +872,11 @@ biggest first (opened is the access time macOS keeps for its own
 disk), and apps not opened in a year by Spotlight's last-used date,
 with their sizes. Old isn't the same as unneeded, so nothing is ticked
 until you tick it, and the same check runs before anything goes. Show in Finder opens the item, and the eye on a picture or clip opens
-it large, with ← and → stepping through the folder; a file Lumpy can't
+it large, with ← and → stepping through the folder; a file LAM can't
 render says why. Sizes are
 what files take on disk; each folder keeps its 60 biggest items apart
 and rolls the rest into "smaller items". The measurement runs as a job
-(Activity shows the folder being read), is kept until Lumpy quits, and
+(Activity shows the folder being read), is kept until LAM quits, and
 **Measure again** refreshes it. Symlinks aren't followed and other
 volumes mounted below the one measured are skipped; on the startup
 disk that includes the Data volume's second mount at
@@ -891,11 +892,11 @@ its own tick box. A file the library already holds, by name and size,
 on logged drives gets an **on N drives** badge, so footage copied to
 the Mac for an edit can go once its originals are checked. The Mac's own
 disk also holds system files, snapshots and purgeable space no app can
-measure, so Finder's "used" can be more than what Lumpy finds. When
-the measurement covers much less than the disk's used space, Lumpy
+measure, so Finder's "used" can be more than what LAM finds. When
+the measurement covers much less than the disk's used space, LAM
 says so and offers to measure Macintosh HD; when macOS kept folders
 from it (parts of Library are off limits without **Full Disk Access**),
-it says how many and opens Privacy & Security so Lumpy can be added.
+it says how many and opens Privacy & Security so LAM can be added.
 
 ### Tidy a folder
 
@@ -922,18 +923,18 @@ show up as somebody's pictures.
 
 ### Menu bar
 
-Lumpy.app also lives in the menu bar: the NAS glyph shows the running
+LAM.app also lives in the menu bar: the NAS glyph shows the running
 job's percentage beside it, and clicking it drops a panel with the job's
 progress (speed, time left, Cancel), the last finished job (**Run
 again**), how many drives are plugged in and in the library, how many
 clips, each plugged-in drive's free space and backup state, and **Open
-Lumpy** / **Quit**. Closing the window leaves Lumpy running in the menu
+LAM** / **Quit**. Closing the window leaves LAM running in the menu
 bar — logging drives, finishing jobs, publishing the status page; the
 Dock icon, the menu bar panel or ⌘0 bring the window back.
 
 ### Settings
 
-Under the gear: **General** (Appearance: **System**, **Light** or **Dark**, and a Style: **Modern** or **Classic** (System 7 chrome on either: square windows with a hard shadow, pixel glyphs, Chicago, a grey desktop in Light, with a **Desktop shade** slider from pale to charcoal); Lumpy is dark by default, the terminal, previews and the menu
+Under the gear: **General** (Appearance: **System**, **Light** or **Dark**, and a Style: **Modern** or **Classic** (System 7 chrome on either: square windows with a hard shadow, pixel glyphs, Chicago, a grey desktop in Light, with a **Desktop shade** slider from pale to charcoal); LAM is dark by default, the terminal, previews and the menu
 bar panel stay dark either way); **Drives** (hide the Mac's internal volumes and mounted
 disk images, log new drives automatically or not, read clip metadata
 during scans, rescan plugged-in drives on a timer, folder exclusions
@@ -946,7 +947,7 @@ drives themselves); **Updates**; and the **Status page**.
 
 ### Status page for coworkers
 
-Under the gear icon, turn on **Publish the status page**. Lumpy writes
+Under the gear icon, turn on **Publish the status page**. LAM writes
 `index.html` (self-contained, works from a folder or any web server) and
 `status.json` into the folder you choose, and can also HTTP PUT both to a
 URL (with a bearer token) or run a command such as `rsync` afterwards.
@@ -962,16 +963,16 @@ without asking.
 Every command prints what it finds. Add `--report day04.txt` to save a copy.
 Problems are marked `FAIL`, and the run ends with `OK` or `BAD` per
 destination. The exit status is 0 when everything matched, 1 when any file
-failed or isn't backed up enough, 2 for a usage or setup error, and 130 when interrupted, so Lumpy can
+failed or isn't backed up enough, 2 for a usage or setup error, and 130 when interrupted, so LAM can
 be scripted.
 
-## Lumpy for iPad
+## LAM for iPad
 
 The Space tab on an iPad, for the folders the Files app can grant: On
 My iPad, a drive on the USB-C port, iCloud Drive, and the folders
 other apps show there, DaVinci Resolve for iPad's among them (its
 imported media, render cache, optimised media, proxies and project
-backups all live in one folder, and Lumpy names the cache folders
+backups all live in one folder, and LAM names the cache folders
 wherever they sit). iOS lets no app measure the whole iPad or look
 inside other apps, so this is the part that can be done; the rest is
 Settings › General › iPad Storage.
@@ -996,7 +997,7 @@ iPad. With a free Apple ID the app must be run from Xcode again every
 7 days; a paid developer account lifts that and allows TestFlight.
 
 **Without a current Xcode** (a Mac too old for the Xcode the iPad's
-iPadOS needs): every release also carries `Lumpy-iPad-unsigned.ipa`,
+iPadOS needs): every release also carries `LAM-iPad-unsigned.ipa`,
 the same app unsigned. Install [Sideloadly](https://sideloadly.io) or
 [AltStore](https://altstore.io) on the Mac, which works on older
 macOS, plug the iPad in, drop the .ipa on it and sign in with your
@@ -1007,10 +1008,10 @@ Mac is on the same Wi-Fi), and the first run needs Settings › General
 
 ## Updating
 
-Lumpy checks GitHub Releases twice a day while it is open and shows an
+LAM checks GitHub Releases twice a day while it is open and shows an
 **Update to x.y.z** button in the top bar when there is one. Click it →
-**Install**: the new `Lumpy.app` is downloaded, checked against the
-release's published SHA-256, swapped into place, and **Relaunch Lumpy**
+**Install**: the new `LAM.app` is downloaded, checked against the
+release's published SHA-256, swapped into place, and **Relaunch LAM**
 finishes the job. The library is untouched, the `lumpy` command and the
 background agent follow the app automatically. `lumpy update` does the
 same from Terminal (`lumpy update check` only looks).
@@ -1022,7 +1023,7 @@ private, the check needs a GitHub token that can read it: Settings →
 
 To publish a version: GitHub → **Actions** → **Release** → *Run
 workflow* → enter the version (e.g. `0.6.0`). The workflow tags the
-commit, builds the app, attaches `Lumpy-macOS.zip`,
+commit, builds the app, attaches `LAM-macOS.zip`,
 `lumpy-macos-universal.zip` and `SHA256SUMS`, and writes the notes from
 the merged pull requests.
 
@@ -1040,10 +1041,10 @@ go test ./...
 go build -o lumpy ./cmd/lumpy
 ```
 
-To build `Lumpy.app` on a Mac (needs the Xcode command line tools as well):
+To build `LAM.app` on a Mac (needs the Xcode command line tools as well):
 
 ```sh
-macos/build-app.sh      # writes dist/Lumpy.app
+macos/build-app.sh      # writes dist/LAM.app
 ```
 
 The app is a small Swift window (`macos/main.swift`) around the same

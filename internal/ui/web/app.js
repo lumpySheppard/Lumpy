@@ -4,7 +4,7 @@
 const token = new URLSearchParams(location.hash.slice(1)).get("t") || sessionStorageGet("lumpy-token") || "";
 sessionStorageSet("lumpy-token", token);
 const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lumpy;
-// Space-only mode: Lumpy for iPad shows the Space tab and nothing else.
+// Space-only mode: LAM for iPad shows the Space tab and nothing else.
 const spaceOnly = new URLSearchParams(location.hash.slice(1)).get("mode") === "space";
 if (spaceOnly) document.documentElement.classList.add("space-only");
 if (native || new URLSearchParams(location.search).has("native")) document.documentElement.classList.add("native");
@@ -116,7 +116,7 @@ const ICON = {
 };
 const COLORS = { purple: "#a855f7", blue: "#3b82f6", green: "#34c759", yellow: "#f5b400", orange: "#f08a24", red: "#ff453a", pink: "#ec4899", teal: "#14b8a6", gray: "#8e8e93" };
 
-// ---------- native bridge (Lumpy.app) ----------
+// ---------- native bridge (LAM.app) ----------
 const pending = new Map();
 let nextReq = 1;
 window.lumpyNative = {
@@ -184,7 +184,7 @@ async function loadState() {
     else if (!first && S.tab === "map") { renderCounts(); loadProjects(); }
     else render();
   } catch (e) {
-    if (!S.state) $("#main").innerHTML = `<div class="empty"><h2>Can't reach Lumpy</h2><p>${esc(e.message)}</p></div>`;
+    if (!S.state) $("#main").innerHTML = `<div class="empty"><h2>Can't reach LAM</h2><p>${esc(e.message)}</p></div>`;
   }
 }
 let lastJobSig = "";
@@ -304,7 +304,7 @@ function hoursText(h) {
   if (months < 24) return `${months} months`;
   return `${(days / 365.25).toFixed(1)} years`;
 }
-const SMART_HINT = `Lumpy reads the drive's own health report (SMART) through smartmontools: in Terminal, <code>brew install smartmontools</code>. Thunderbolt, SATA and internal drives answer; most USB enclosures don't on macOS.`;
+const SMART_HINT = `LAM reads the drive's own health report (SMART) through smartmontools: in Terminal, <code>brew install smartmontools</code>. Thunderbolt, SATA and internal drives answer; most USB enclosures don't on macOS.`;
 // healthChart draws the kept readings: temperature as a line, bad
 // sectors as bars beneath, oldest to newest.
 function healthChart(hist) {
@@ -642,7 +642,7 @@ function renderCounts() {
     const n = (aw.drives || []).length;
     ap.className = "agent-pill on";
     ap.textContent = `${ICON_TXT.coffee}${n ? n + (n === 1 ? " drive" : " drives") + " awake" : "Keeping drives awake"}${aw.mac ? " · Mac too" : ""}`;
-    ap.title = `Keep drives awake is on (Settings → Drives). ${n ? "Last touched " + (aw.last ? when(aw.last) : "") : "No spinning drive is plugged in."}${aw.mac ? " The Mac is held out of idle sleep while Lumpy is open." : ""}`;
+    ap.title = `Keep drives awake is on (Settings → Drives). ${n ? "Last touched " + (aw.last ? when(aw.last) : "") : "No spinning drive is plugged in."}${aw.mac ? " The Mac is held out of idle sleep while LAM is open." : ""}`;
   }
   const pp = $("#publish-pill");
   if (S.settings && S.settings.publish.enabled) {
@@ -653,7 +653,7 @@ function renderCounts() {
     pp.title = last ? last.summary : "Not published yet";
   } else pp.hidden = true;
   const up = $("#update-pill"), u = st.update || {};
-  if (u.installed) { up.hidden = false; up.className = "update-pill ready"; up.textContent = `Lumpy ${u.installed} installed · ${native ? "relaunch" : "restart"} to finish`; }
+  if (u.installed) { up.hidden = false; up.className = "update-pill ready"; up.textContent = `LAM ${u.installed} installed · ${native ? "relaunch" : "restart"} to finish`; }
   else if (u.available) { up.hidden = false; up.className = "update-pill"; up.textContent = `Update to ${u.available}`; }
   else up.hidden = true;
 }
@@ -751,7 +751,7 @@ function renderLogged() {
   const all = S.state.drives;
   if (!all.length) {
     return `<div class="empty">${ICON.drive}<h2>No drives logged yet</h2>
-      <p>Plug in a drive and Lumpy logs it automatically while this window is open. Install the background agent with <code>lumpy agent install</code> to log drives even when it's closed.</p></div>`;
+      <p>Plug in a drive and LAM logs it automatically while this window is open. Install the background agent with <code>lumpy agent install</code> to log drives even when it's closed.</p></div>`;
   }
   const ds = sortDrives(all.filter(matchesQuery));
   let html = "";
@@ -767,7 +767,7 @@ function renderConnected() {
   const unlogged = st.volumes.filter((v) => !v.logged);
   const neverLog = st.drives.filter((d) => d.labels.neverLog && st.volumes.some((v) => v.id === d.id));
   if (!st.volumes.length) {
-    return `<div class="empty">${ICON.plug}<h2>No drives plugged in</h2><p>Connect a drive or card. Lumpy logs it as soon as it mounts.</p></div>`;
+    return `<div class="empty">${ICON.plug}<h2>No drives plugged in</h2><p>Connect a drive or card. LAM logs it as soon as it mounts.</p></div>`;
   }
   let html = logged.length ? drivesHTML(logged) : "";
   const extra = [...unlogged.map((v) => ({ v, never: false })), ...neverLog.filter((d) => !logged.includes(d)).map((d) => ({ v: st.volumes.find((x) => x.id === d.id), never: true }))];
@@ -850,7 +850,7 @@ async function openDetail(id, refresh, focusLabels) {
       <div class="sec"><div class="sec-title">${ICON.shield}Rules for this drive</div>
         <div class="box rules">
           <label class="switch row"><span>Never put backups here<small>Project plans won't copy onto it: camera cards that get wiped, loaners, the edit SSD.</small></span><input type="checkbox" id="no-backups" ${l.noBackups ? "checked" : ""}></label>
-          <label class="switch row"><span>Never log this drive<small>Lumpy leaves it alone when it's plugged in: no scan, no check, no card.</small></span><input type="checkbox" id="never-log" ${l.neverLog ? "checked" : ""}></label>
+          <label class="switch row"><span>Never log this drive<small>LAM leaves it alone when it's plugged in: no scan, no check, no card.</small></span><input type="checkbox" id="never-log" ${l.neverLog ? "checked" : ""}></label>
           ${!d.solidState && !["ssd", "card"].includes(l.icon || "") ? `<label class="switch row"><span>Let it spin down<small>Left out of Keep drives awake (Settings). ${S.state.awake && S.state.awake.on ? (S.state.awake.drives.includes(d.id) ? "Kept awake now." : l.letSleep ? "" : d.connected ? "Not touched yet." : "") : "Keep drives awake is off."}</small></span><input type="checkbox" id="let-sleep" ${l.letSleep ? "checked" : ""}></label>` : ""}
         </div></div>
 
@@ -1074,10 +1074,10 @@ function renderProjects() {
   const ps = S.projects;
   if (!ps.length) {
     main.innerHTML = `<div class="empty">${ICON.film}<h2>No projects yet</h2>
-      <p>A project is the folders that hold one piece of work: a feature across five drives, or one music video that shares a shuttle with three other jobs. Lumpy shows how well it's backed up, wherever the copies are, and plans the copies that get every file onto two drives.</p>
+      <p>A project is the folders that hold one piece of work: a feature across five drives, or one music video that shares a shuttle with three other jobs. LAM shows how well it's backed up, wherever the copies are, and plans the copies that get every file onto two drives.</p>
       <p><button class="btn primary" id="find-projects">${ICON.search}Find projects on my drives…</button> <button class="btn" id="new-project">${ICON.plus}New project</button> <button class="btn" id="new-folder">${ICON.folder}New project folder…</button></p></div>`;
   } else {
-    main.innerHTML = `<div class="page-bar"><div class="toolbar-title">${ICON.film}Projects<span class="count">${ps.length}</span></div><div class="right"><button class="btn" id="pull-shots" title="Hand Lumpy an edit and it finds every clip's camera original across all drives">${ICON.clapper}Pull shots from an edit…</button><button class="btn" id="find-projects" title="Look through every logged drive for project folders">${ICON.search}Find projects…</button><button class="btn" id="new-folder" title="Make a project's folders from your Post Haste template">${ICON.folder}New project folder…</button><button class="btn primary" id="new-project">${ICON.plus}New project</button></div></div>
+    main.innerHTML = `<div class="page-bar"><div class="toolbar-title">${ICON.film}Projects<span class="count">${ps.length}</span></div><div class="right"><button class="btn" id="pull-shots" title="Hand LAM an edit and it finds every clip's camera original across all drives">${ICON.clapper}Pull shots from an edit…</button><button class="btn" id="find-projects" title="Look through every logged drive for project folders">${ICON.search}Find projects…</button><button class="btn" id="new-folder" title="Make a project's folders from your Post Haste template">${ICON.folder}New project folder…</button><button class="btn primary" id="new-project">${ICON.plus}New project</button></div></div>
       <div class="grid">${ps.map((p) => {
         const h = p.health;
         const bad = h.soleBytes + h.shortBytes;
@@ -1228,7 +1228,7 @@ function renderProjectPage() {
 
       <section class="panel">
         <h2>Back up onto</h2>
-        <p class="hint">Copies stay inside the project: on its backup drives, or on its own drives, or only the drives ticked here. Nothing is copied onto a drive outside the project. Lumpy never copies a file onto a drive that already holds it.${(data.backupDrives || []).length ? ` <b>This project has backup drives, so copies go only onto ${esc((data.backupDrives || []).map(driveTitle).join(", "))}.</b>` : ""}</p>
+        <p class="hint">Copies stay inside the project: on its backup drives, or on its own drives, or only the drives ticked here. Nothing is copied onto a drive outside the project. LAM never copies a file onto a drive that already holds it.${(data.backupDrives || []).length ? ` <b>This project has backup drives, so copies go only onto ${esc((data.backupDrives || []).map(driveTitle).join(", "))}.</b>` : ""}</p>
         <label class="check-row"><input type="radio" name="dest-mode" value="any" ${anyDest ? "checked" : ""}><span>The project's own drives (backup drives first)</span></label>
         <label class="check-row"><input type="radio" name="dest-mode" value="only" ${anyDest ? "" : "checked"}><span>Only these drives</span></label>
         <div class="checks" id="dest-list" style="margin-top:8px;${anyDest ? "opacity:.55" : ""}">${(S.state.drives || []).map((d) => `<label><input type="checkbox" data-dest="${esc(d.id)}" ${dest.has(d.id) ? "checked" : ""} ${anyDest ? "disabled" : ""}><span class="dot" style="background:${d.connected ? "var(--ok)" : COLORS[d.labels.color] || "var(--muted)"}"></span>${esc(d.title)}<span class="hint">${bytes(d.free)} free${d.connected ? " · plugged in" : ""}${d.labels.noBackups ? " · marked “no backups here”" : ""}</span></label>`).join("")}</div>
@@ -1306,15 +1306,15 @@ async function consolidateDialog(p) {
         ${plan.buy ? `<span class="pill" style="color:var(--bad)">No room to mirror:<b>${bytes(plan.buy)}</b> · buy a drive</span>` : ""}
       </div>
       ${plan.offline.length ? `<p class="hint">${plan.offline.length} drive${plan.offline.length === 1 ? "" : "s"} in this project ${plan.offline.length === 1 ? "is" : "are"} not in the library and ${plan.offline.length === 1 ? "is" : "are"} left out.</p>` : ""}
-      <div class="sec"><div class="sec-title">${ICON.drive}Pairs <span class="hint" style="font-weight:400">· ${plan.proposed ? "Lumpy's proposal; change any of it" : "yours"}</span></div>
+      <div class="sec"><div class="sec-title">${ICON.drive}Pairs <span class="hint" style="font-weight:400">· ${plan.proposed ? "LAM's proposal; change any of it" : "yours"}</span></div>
         <div class="box cs-pairs">${plan.pairs.map((pr, i) => `<div class="cs-pair"><span class="cs-role">${i + 1}</span>${sel(pr.primary, i, "primary")}<span class="hint">mirrored on</span>${sel(pr.mirror, i, "mirror")}<span class="hint">through</span>${i === plan.pairs.length - 1 ? `<span class="hint">the rest</span>` : thru(pr.through, i)}<button class="icon-btn" data-cs-drop="${i}" title="Remove this pair">${ICON.x}</button></div>`).join("")}
-          <div class="go-row"><button class="btn small" id="cs-add">${ICON.plus}Another pair</button><button class="btn small primary" id="cs-apply">Recalculate</button>${!plan.proposed ? `<button class="btn small" id="cs-reset">Back to Lumpy's proposal</button>` : ""}</div></div></div>
+          <div class="go-row"><button class="btn small" id="cs-add">${ICON.plus}Another pair</button><button class="btn small primary" id="cs-apply">Recalculate</button>${!plan.proposed ? `<button class="btn small" id="cs-reset">Back to LAM's proposal</button>` : ""}</div></div></div>
       <div class="sec"><div class="sec-title">${ICON.film}Days across drives</div>
       <div class="cs-scroll"><table class="list cs-grid"><thead><tr><th>Day</th><th class="num">Shot</th><th class="num">Size</th>${drives.map((d) => `<th class="cs-dh" title="${esc(d.title)}"><span class="dot" style="background:${d.connected ? "var(--ok)" : "var(--muted)"}"></span>${esc(d.title)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div></div>
       <div class="sec"><div class="sec-title">${ICON.drive}Each drive, before and after</div>
       <table class="list cs-drives"><thead><tr><th>Drive</th><th>Holds</th><th class="num">Of this project</th><th class="num">Free now</th><th class="num">Copy in</th><th class="num">Clear out</th><th class="num">Free after</th></tr></thead>
         <tbody>${drives.map((d) => `<tr><td><b>${esc(d.title)}</b><small class="hint">${bytes(d.size)}${d.connected ? " · plugged in" : ""}</small></td><td>${d.primaryOf.length ? `<span class="cs-role">P</span> ${d.primaryOf.length > 3 ? `${esc(d.primaryOf[0])} to ${esc(d.primaryOf[d.primaryOf.length - 1])} (${d.primaryOf.length})` : d.primaryOf.map(esc).join(", ")}` : ""}${d.primaryOf.length && d.mirrorOf.length ? "<br>" : ""}${d.mirrorOf.length ? `<span class="cs-role m">M</span> ${d.mirrorOf.length > 3 ? `${esc(d.mirrorOf[0])} to ${esc(d.mirrorOf[d.mirrorOf.length - 1])} (${d.mirrorOf.length})` : d.mirrorOf.map(esc).join(", ")}` : ""}${!d.primaryOf.length && !d.mirrorOf.length ? `<span class="hint">redundant copies only</span>` : ""}</td><td class="num">${bytes(d.nowBytes)}</td><td class="num">${bytes(d.free)}</td><td class="num">${d.copyIn ? "+" + bytes(d.copyIn) : ""}</td><td class="num">${d.clearOut ? "−" + bytes(d.clearOut) : ""}</td><td class="num" style="${d.freeAfter < 0 ? "color:var(--bad)" : ""}">${bytes(Math.max(0, d.freeAfter))}</td></tr>`).join("")}</tbody></table></div>
-      <div class="sec"><div class="sec-title">${ICON.copy}Copies to make <span class="hint" style="font-weight:400">· sole copies first, as Lumpy offloads with verification</span></div>
+      <div class="sec"><div class="sec-title">${ICON.copy}Copies to make <span class="hint" style="font-weight:400">· sole copies first, as LAM offloads with verification</span></div>
       ${plan.transfers.length ? `<table class="list"><thead><tr><th>Day</th><th>From</th><th>To</th><th class="num">Files</th><th class="num">Size</th></tr></thead><tbody>${plan.transfers.map((t) => `<tr><td><b>${esc(t.set)}</b></td><td>${esc(dn(t.from))}</td><td>${esc(dn(t.to))}</td><td class="num">${t.files.toLocaleString()}</td><td class="num">${bytes(t.bytes)}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">Nothing to copy: every day is on its primary and its mirror.</p>`}</div>
       <div class="sec"><div class="sec-title">${ICON.trash}Redundant once both copies verify</div>
       ${totalClear ? `<table class="list"><thead><tr><th>Day</th><th>On</th><th class="num">Size</th></tr></thead><tbody>${plan.sets.flatMap((st) => st.clears.map((c) => `<tr><td><b>${esc(st.name)}</b></td><td>${esc(dn(c.driveId))}</td><td class="num">${bytes(c.bytes)}</td></tr>`)).join("")}</tbody></table><p class="hint">These are the third and partial copies. They stay until the day's primary and mirror are both verified, and go through the Trash when you say so.</p>` : `<p class="hint">No redundant copies.</p>`}</div>`;
@@ -1413,11 +1413,11 @@ function cardsSection(p) {
   const drives = (S.state.drives || []).filter((d) => !isCard(d));
   const row = (d, i) => `<div class="path-row card-dest" data-i="${i}"><label class="select"><select class="plain" data-cd-drive="${i}">${drives.map((x) => `<option value="${esc(x.id)}" ${x.id === d.driveId ? "selected" : ""}>${esc(x.title)}${x.connected ? "" : " (unplugged)"}</option>`).join("")}</select></label><input class="path-input" data-cd-folder="${i}" value="${esc(d.folder)}" placeholder="01_RAW/{date}"><button class="icon-btn" data-cd-rm="${i}" title="Remove">${ICON.x}</button></div>`;
   return `<section class="panel cards"><h2>Cards</h2>
-    <p class="hint">When a camera card is plugged in, Lumpy can offer to offload it for this project, or just do it. The card's own folder is made inside each destination. <b>{date}</b> is today's date, <b>{day}</b> Day_MMDD, <b>{year}</b> the year.</p>
+    <p class="hint">When a camera card is plugged in, LAM can offer to offload it for this project, or just do it. The card's own folder is made inside each destination. <b>{date}</b> is today's date, <b>{day}</b> Day_MMDD, <b>{year}</b> the year.</p>
     <label class="switch row"><span>Watch for cards</span><input type="checkbox" id="cd-watch" ${c.watch ? "checked" : ""}></label>
     <div class="field" style="margin-top:8px"><label>Which cards <span class="hint">· a name pattern, comma-separated, or blank for every card</span></label><input class="path-input" id="cd-match" value="${esc(c.match || "")}" placeholder="A*, B*"></div>
     <div class="field" style="margin-top:8px"><label>Offload to</label>${(c.dests || []).map(row).join("")}<button class="btn small" id="cd-add" style="margin-top:4px">${ICON.plus}Another destination</button></div>
-    <label class="switch row" style="margin-top:8px"><span>Offload without asking<small>When every destination drive is plugged in; otherwise Lumpy asks.</small></span><input type="checkbox" id="cd-auto" ${c.auto ? "checked" : ""}></label>
+    <label class="switch row" style="margin-top:8px"><span>Offload without asking<small>When every destination drive is plugged in; otherwise LAM asks.</small></span><input type="checkbox" id="cd-auto" ${c.auto ? "checked" : ""}></label>
     <label class="switch row" style="margin-top:8px"><span>Make proxies with DaVinci Resolve once verified<small>ProRes 422 Proxy into the Offline folder beside the destination's Online folder. Resolve is opened if need be; its project is deleted after.</small></span><span style="display:flex;gap:8px;align-items:center"><label class="select"><select class="plain" id="cd-scale">${[["half", "Half size"], ["quarter", "Quarter size"], ["full", "Full size"]].map(([v, l]) => `<option value="${v}" ${c.proxyScale || "half" === v ? "selected" : ""}>${l}</option>`).join("")}</select></label><input type="checkbox" id="cd-proxies" ${c.proxies ? "checked" : ""}></span></label>
     <div class="go-row" style="margin-top:10px"><button class="btn primary" id="cd-save">Save card rules</button><span class="note">${c.watch && (c.dests || []).length ? `Watching for ${c.match ? esc(c.match) : "any card"} → ${(c.dests || []).map((d) => driveTitle(d.driveId) + "/" + d.folder).join(", ")}` : "Not watching"}</span></div>
   </section>`;
@@ -1435,7 +1435,7 @@ function wireCards(p) {
   for (const b of document.querySelectorAll("[data-cd-rm]")) b.onclick = () => { read(); c.dests.splice(+b.dataset.cdRm, 1); redraw(); };
   $("#cd-save").onclick = async () => {
     read();
-    try { await api(`/api/projects/${p.id}`, { method: "PATCH", body: { cards: c } }); toast(c.watch ? "Card rules saved; Lumpy is watching" : "Card rules saved"); await loadProject(p.id); }
+    try { await api(`/api/projects/${p.id}`, { method: "PATCH", body: { cards: c } }); toast(c.watch ? "Card rules saved; LAM is watching" : "Card rules saved"); await loadProject(p.id); }
     catch (e) { toast(e.message, true); }
   };
 }
@@ -1443,7 +1443,7 @@ function wireCards(p) {
 // Finder, and a switch to the open-matte version when there is one.
 function masterSection(data) {
   const ms = data.masters || [];
-  if (!ms.length) return `<section class="panel master"><h2>Master print</h2><p class="hint">None yet. A video with <b>master</b> in its name anywhere in the project (OUTPUT › final is where Lumpy looks first), or a clip tagged <b>master</b>, shows up here with a player.</p></section>`;
+  if (!ms.length) return `<section class="panel master"><h2>Master print</h2><p class="hint">None yet. A video with <b>master</b> in its name anywhere in the project (OUTPUT › final is where LAM looks first), or a clip tagged <b>master</b>, shows up here with a player.</p></section>`;
   const i = Math.min(S.masterIdx || 0, ms.length - 1), m = ms[i], matte = !!(m.matte && S.masterMatte);
   const cur = matte ? { driveId: m.matte.driveId, path: m.matte.path, name: m.matte.name } : { driveId: m.driveId, path: m.path, name: m.name };
   const stream = `/api/drives/${encodeURIComponent(cur.driveId)}/stream?path=${encodeURIComponent(cur.path)}&t=${encodeURIComponent(token)}`;
@@ -1555,7 +1555,7 @@ function wireProjectPage(p, kept) {
 function archivePanel(p) {
   const a = S.archive && S.archive.project === p.id ? S.archive : null;
   return `<section class="panel" id="archive-panel"><h2>Archive</h2>
-    <p class="hint">When the cut is locked, hand Lumpy the timeline exports and it says which originals the edits use and which they don't. FCPXML (Final Cut Pro, Resolve), Premiere Pro or FCP 7 XML, an EDL, or a plain list of clip names. Add as many as the job has: the cut, the trailer, the socials; a clip any of them uses is kept.</p>
+    <p class="hint">When the cut is locked, hand LAM the timeline exports and it says which originals the edits use and which they don't. FCPXML (Final Cut Pro, Resolve), Premiere Pro or FCP 7 XML, an EDL, or a plain list of clip names. Add as many as the job has: the cut, the trailer, the socials; a clip any of them uses is kept.</p>
     <div class="step-run" style="margin-top:0;flex-wrap:wrap"><button class="btn ${a ? "" : "primary"}" id="arc-pick">${ICON.plus}${a ? "Add another export…" : "Choose timeline exports…"}</button>${a ? a.files.map((f, i) => `<span class="chip">${esc(f)}<button class="chip-x" data-arc-drop="${i}" title="Leave this export out">${ICON.x}</button></span>`).join("") : ""}</div>
     <input type="file" id="arc-file" multiple hidden accept=".fcpxml,.xml,.edl,.txt,.csv">
     ${a ? archiveResult(p, a) : ""}</section>`;
@@ -1648,7 +1648,7 @@ function wireArchive(p) {
     box.className = "confirm";
     const picked = a.folders.filter((f) => f.unusedFiles && sel.has(archiveFolderKey(f)));
     const files = picked.reduce((t, f) => t + f.unusedFiles, 0), size = picked.reduce((t, f) => t + f.unusedBytes, 0);
-    box.innerHTML = `<div><b>Move ${files.toLocaleString()} clips (${bytes(size)}) from ${picked.length} folder${picked.length === 1 ? "" : "s"} to the Trash?</b><br>They stay in the Trash until you empty it, and can be put back from there. Lumpy's library forgets them now.</div><div class="confirm-actions"><button class="btn" id="arc-no">Cancel</button><button class="btn danger-fill" id="arc-yes">Move to Trash</button></div>`;
+    box.innerHTML = `<div><b>Move ${files.toLocaleString()} clips (${bytes(size)}) from ${picked.length} folder${picked.length === 1 ? "" : "s"} to the Trash?</b><br>They stay in the Trash until you empty it, and can be put back from there. LAM's library forgets them now.</div><div class="confirm-actions"><button class="btn" id="arc-no">Cancel</button><button class="btn danger-fill" id="arc-yes">Move to Trash</button></div>`;
     $("#archive-panel h2").after(box);
     $("#arc-no").onclick = () => box.remove();
     $("#arc-yes").onclick = () => { box.remove(); apply("trash"); };
@@ -1657,7 +1657,7 @@ function wireArchive(p) {
 
 // ---------- proxies ----------
 // Post keeps camera originals in an "Online" folder and the proxies cut
-// from them in an "Offline" folder beside it. Lumpy pairs the two and
+// from them in an "Offline" folder beside it. LAM pairs the two and
 // lists the originals that have no proxy yet.
 function proxiesPanel(pairs) {
   if (!pairs.length) return "";
@@ -1694,7 +1694,7 @@ function makeProxiesDialog(x) {
   const offline = x.offline || (x.online.split("/").slice(0, -1).join("/") + "/Offline");
   openSheet(`<div class="sheet-head"><h2>Make ${missing.toLocaleString()} prox${missing === 1 ? "y" : "ies"} via DaVinci Resolve</h2><div class="actions"><button class="icon-btn" id="mp-close">${ICON.x}</button></div></div>
     <div class="sheet-body" style="padding-top:12px">
-      <p class="hint">Resolve decodes the camera's RAW where Lumpy can't. Lumpy makes a throwaway project in it, renders each original as <b>ProRes 422 Proxy</b> named like the original into <code>${esc(driveTitle(x.driveId))}/${esc(offline)}</code>, and deletes the project when it is done. Resolve is opened if it isn't running; its external scripting must be set to Local (Preferences › System › General).</p>
+      <p class="hint">Resolve decodes the camera's RAW where LAM can't. LAM makes a throwaway project in it, renders each original as <b>ProRes 422 Proxy</b> named like the original into <code>${esc(driveTitle(x.driveId))}/${esc(offline)}</code>, and deletes the project when it is done. Resolve is opened if it isn't running; its external scripting must be set to Local (Preferences › System › General).</p>
       <div class="field"><label>Size</label><label class="select"><select class="plain" id="mp-scale">${[["half", "Half size"], ["quarter", "Quarter size"], ["full", "Full size"]].map(([v, l]) => `<option value="${v}" ${localGet("offload.proxyScale", "half") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
     </div>
     <div class="sheet-foot"><button class="btn" id="mp-cancel">Cancel</button><button class="btn primary" id="mp-go">${ICON.film}Render ${missing.toLocaleString()} via Resolve</button></div>`, true);
@@ -1757,7 +1757,7 @@ async function templateDialog() {
         <div class="step-run" style="margin-top:12px"><span class="hint">Preview</span><span class="chip">${ICON.folder}${esc(name || "…")}</span></div></div></div>
         <div class="sec"><div class="sec-title">${ICON.drive}Where</div><div class="box">
           <div class="field"><label>Create it in</label><div class="path-row"><input class="path-input" id="tp-dest" value="${esc(f.dest)}" spellcheck="false" placeholder="/Volumes/RAID/01_PROJECTS"><button class="btn" id="tp-pick-dest">Choose…</button></div></div>
-          <label class="switch" style="margin-top:12px">Add it to Lumpy as a project <input type="checkbox" id="tp-add" ${f.addProject ? "checked" : ""}></label>
+          <label class="switch" style="margin-top:12px">Add it to LAM as a project <input type="checkbox" id="tp-add" ${f.addProject ? "checked" : ""}></label>
           <label class="hint" style="margin-left:14px">Copies wanted <select class="plain" id="tp-target">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${f.target === n ? "selected" : ""}>${n}</option>`).join("")}</select></label>
         </div></div>
       </div>
@@ -1846,7 +1846,7 @@ async function pullDialog() {
     const proxyOnly = chosen.filter((x) => x.h.proxy).length;
     openSheet(`<div class="sheet-head"><h2>Pull shots from an edit</h2><div class="actions"><button class="icon-btn" id="pl-close">${ICON.x}</button></div></div>
       <div class="sheet-body">
-        <p class="hint" style="margin:0 0 10px">Hand Lumpy the cut, a selects reel or a list of clip names and it finds each clip's camera original across every drive in the library, whether the edit was cut on proxies or not, then copies the ones you choose into one folder. FCPXML, Premiere or FCP 7 XML, an EDL, or a plain list.</p>
+        <p class="hint" style="margin:0 0 10px">Hand LAM the cut, a selects reel or a list of clip names and it finds each clip's camera original across every drive in the library, whether the edit was cut on proxies or not, then copies the ones you choose into one folder. FCPXML, Premiere or FCP 7 XML, an EDL, or a plain list.</p>
         <div class="step-run" style="margin-top:0;flex-wrap:wrap"><button class="btn ${a ? "" : "primary"}" id="pl-pick" ${busy ? "disabled" : ""}>${ICON.plus}${a ? "Add another export…" : "Choose timeline exports…"}</button>${[...st.paths.map((x) => x.split("/").pop()), ...st.uploads.map((u) => u.name)].map((f, i) => `<span class="chip">${esc(a && a.files[i] ? a.files[i] : f)}<button class="chip-x" data-pl-drop="${i}" title="Leave this export out">${ICON.x}</button></span>`).join("")}</div>
         <input type="file" id="pl-file" multiple hidden accept=".fcpxml,.xml,.edl,.txt,.csv">
         ${busy ? loadingGlyph("Looking through every drive…") : a ? `
@@ -1953,7 +1953,7 @@ async function findProjectsDialog() {
           <div class="fp-head"><input type="checkbox" data-fp-g="${gi}" ${g.on ? "checked" : ""}><input class="inline-input fp-name" data-fp-name="${gi}" value="${esc(g.name)}"><span class="hint">${fs.length} folder${fs.length === 1 ? "" : "s"} · ${bytes(fs.reduce((a, f) => a + f.bytes, 0))}</span></div>
           <div class="checks" style="margin-top:8px">${fs.map((f) => { const fi = all.indexOf(f); return `<label class="fp-row"><input type="checkbox" data-fp-f="${fi}" ${f.on ? "checked" : ""} ${f.inProject ? "disabled" : ""}><span class="fp-src">${sourceLabel(f)}</span><span class="hint">${bytes(f.bytes)} · ${f.files.toLocaleString()} files${f.inProject ? ` · already in ${esc((S.projects.find((p) => p.id === f.inProject) || {}).name || "a project")}` : ""}</span>
             <select class="plain small" data-fp-move="${fi}" title="Move to another group">${live.map(({ g: g2, gi: gi2 }) => `<option value="${gi2}" ${gi2 === gi ? "selected" : ""}>${esc(g2.name)}</option>`).join("")}<option value="new">Its own project</option></select></label>`; }).join("")}</div></div>`).join("")
-        : `<div class="empty">${ICON.film}<h2>Nothing that looks like a project</h2><p>Lumpy looks for numbered folders at a drive's root and anything inside a folder named like 01_PROJECTS. Log the drives that hold your work and try again.</p></div>`}
+        : `<div class="empty">${ICON.film}<h2>Nothing that looks like a project</h2><p>LAM looks for numbered folders at a drive's root and anything inside a folder named like 01_PROJECTS. Log the drives that hold your work and try again.</p></div>`}
       </div>
       <div class="sheet-foot"><button class="btn" id="fp-cancel">Cancel</button><button class="btn primary" id="fp-ok" ${count ? "" : "disabled"}>Create ${count} project${count === 1 ? "" : "s"}</button></div>`);
     $("#fp-close").onclick = $("#fp-cancel").onclick = close;
@@ -2050,7 +2050,7 @@ function renderOffload() {
   $("#main").innerHTML = `<div class="page-bar"><div class="toolbar-title">${ICON.copy}Offload</div></div><div class="offload split ${busy ? "busy" : ""}">
     <section class="panel">
       <h2>New offload</h2>
-      <p class="hint">Lumpy reads the source once, writes every destination at the same time, reads each copy back from its drive and compares xxh64 checksums. Each copy gets an ASC MHL manifest and is recorded in the library.</p>
+      <p class="hint">LAM reads the source once, writes every destination at the same time, reads each copy back from its drive and compares xxh64 checksums. Each copy gets an ASC MHL manifest and is recorded in the library.</p>
       <div class="step"><span class="step-n">1</span><div><h3>Source card or folder</h3>
         <div class="path-row"><input class="path-input" id="src" value="${esc(o.source)}" placeholder="/Volumes/A001">${recentSel("sources")}<button class="btn" data-pick="src">Choose…</button></div>
         <div class="chips">${chips("src")}</div></div></div>
@@ -2530,7 +2530,7 @@ function wireConvert() {
 const KIND_LABEL = { video: "Video", audio: "Audio", image: "Image", document: "Document", other: "Other" };
 // The codec and format menus list what the industry shoots, with the
 // library's own entries first. The rest are shown greyed, so the menu
-// reads the same on every Mac and says what Lumpy can tell apart.
+// reads the same on every Mac and says what LAM can tell apart.
 const CODECS = ["ProRes 422 Proxy", "ProRes 422 LT", "ProRes 422", "ProRes 422 HQ", "ProRes 4444", "ProRes 4444 XQ", "ProRes RAW", "ProRes RAW HQ",
   "H.264", "H.264 Intra", "HEVC", "AV1", "DNxHD", "DNxHR", "XDCAM HD 422", "XDCAM EX", "AVC-Intra 100", "AVC-Intra 50", "MPEG-2", "Motion JPEG", "CineForm",
   "DV", "DVCPRO HD", "Uncompressed 10-bit 4:2:2", "REDCODE RAW", "Blackmagic RAW", "ARRIRAW", "Cinema RAW Light", "CinemaDNG", "PCM", "AAC", "MP3", "FLAC"];
@@ -2638,7 +2638,7 @@ function renderMediaTable() {
   const d = S.mediaData, files = sortClips(d.files.slice());
   const filtered = Object.values(S.media).some(Boolean);
   if (!files.length) {
-    body.innerHTML = `<div class="empty">${ICON.clapper}<h2>${filtered ? "No clips match" : "No clip metadata yet"}</h2><p>${filtered ? "Try fewer filters." : "Lumpy reads codec, frame rate, timecode and camera from every clip it offloads or scans. For drives already in the library, open the drive and click <b>Read metadata</b>."}</p></div>`;
+    body.innerHTML = `<div class="empty">${ICON.clapper}<h2>${filtered ? "No clips match" : "No clip metadata yet"}</h2><p>${filtered ? "Try fewer filters." : "LAM reads codec, frame rate, timecode and camera from every clip it offloads or scans. For drives already in the library, open the drive and click <b>Read metadata</b>."}</p></div>`;
     return;
   }
   const total = files.reduce((a, f) => a + (f.durationMs || 0), 0);
@@ -2733,7 +2733,7 @@ function showOffers() {
   const names = o.dests.map((d) => { const v = (S.state.volumes || []).find((x) => d.startsWith(x.mount + "/") || d === x.mount); return v ? v.name + d.slice(v.mount.length) : d; });
   openSheet(`<div class="sheet-head"><span class="n-tag" style="--pc:${COLORS[o.color] || "var(--accent)"}">${ICON.plug}</span><div><h2>${esc(o.card)} is in</h2><div class="sub">${bytes(o.bytes)} on it · ${esc(o.project)} watches for cards</div></div><div class="actions"><button class="icon-btn" id="of-close" title="Not now">${ICON.x}</button></div></div>
     <div class="sheet-body">
-      ${o.missing.length ? `<div class="alert warn"><b>${esc(o.missing.join(" and "))} ${o.missing.length === 1 ? "is" : "are"} not plugged in.</b> ${o.dests.length ? "Lumpy can copy to the rest now, or wait." : "Plug it in and the offer comes back."}</div>` : ""}
+      ${o.missing.length ? `<div class="alert warn"><b>${esc(o.missing.join(" and "))} ${o.missing.length === 1 ? "is" : "are"} not plugged in.</b> ${o.dests.length ? "LAM can copy to the rest now, or wait." : "Plug it in and the offer comes back."}</div>` : ""}
       ${o.dests.length ? `<p>Copy everything on <b>${esc(o.card)}</b> to:</p><ul class="plain-list">${names.map((n) => `<li class="mono">${esc(n)}</li>`).join("")}</ul><p class="hint">Each copy is read back and checksummed; the card is never written to.</p>` : ""}
     </div>
     <div class="sheet-foot"><button class="btn" id="of-no">Not now</button>${o.dests.length ? `<button class="btn primary" id="of-go">${ICON.copy}Offload now</button>` : ""}</div>`, true);
@@ -2842,7 +2842,7 @@ async function openFile(driveId, path, back) {
   wireFile(driveId, path, m);
   if (kind === "video" && (data.playable || data.proxy)) wirePlayer(m);
 }
-// playerHTML is the clip player: the video with Lumpy's own transport
+// playerHTML is the clip player: the video with LAM's own transport
 // under it, the way an edit suite's viewer works. J K L shuttle, space
 // plays, , and . step a frame (⇧ ten), ← → go to the previous and
 // next clip in the list, - and = change speed, F fills the screen.
@@ -3061,7 +3061,7 @@ function wirePlayer(m) {
 function stillFormat() { return S.settings && S.settings.prefs && S.settings.prefs.stillFormat === "jpeg" ? "jpeg" : "png"; }
 function stillQuality() { const q = S.settings && S.settings.prefs && +S.settings.prefs.stillQuality; return q >= 1 && q <= 100 ? q : 92; }
 // wireStills is the camera in the transport: grab the frame on screen
-// at the clip's own size as a PNG or a JPEG, send it to Lumpy to file,
+// at the clip's own size as a PNG or a JPEG, send it to LAM to file,
 // and keep the clip's grabs in a drop-down with Show in Finder on each.
 function wireStills(box, B, atFrame, goFrame) {
   const grab = box.querySelector("[data-pl=grab]"), btn = box.querySelector("[data-pl=stills]"), list = box.querySelector("#pl-stills"), fmt = box.querySelector("[data-pl=fmt]");
@@ -3226,16 +3226,16 @@ async function openSettings(focus) {
   const hiddenDrives = (S.state.drives || []).filter((d) => d.labels && d.labels.neverLog);
   S.detail = null; S.file = null;
   const when2 = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
-  const updStatus = u.installed ? `<span class="badge ok">${ICON.check}Lumpy ${esc(u.installed)} installed</span> <span class="hint">${native ? "Relaunch to run it." : "Restart lumpy ui to run it."}</span>`
+  const updStatus = u.installed ? `<span class="badge ok">${ICON.check}LAM ${esc(u.installed)} installed</span> <span class="hint">${native ? "Relaunch to run it." : "Restart lumpy ui to run it."}</span>`
     : u.installing ? `<span class="badge info">Installing…</span> <span class="hint">see Activity</span>`
-    : u.available ? `<span class="badge info">${ICON.up}Lumpy ${esc(u.latest.version)} available</span> <span class="hint">released ${when2(u.latest.publishedAt)} · you have ${esc(u.current)}</span>`
+    : u.available ? `<span class="badge info">${ICON.up}LAM ${esc(u.latest.version)} available</span> <span class="hint">released ${when2(u.latest.publishedAt)} · you have ${esc(u.current)}</span>`
     : u.error ? `<span class="badge warn">${ICON.warn}Couldn't check</span> <span class="hint">${esc(u.error)}</span>`
-    : u.latest ? `<span class="badge ok">${ICON.check}Up to date</span> <span class="hint">Lumpy ${esc(u.current)} is the latest, released ${when2(u.latest.publishedAt)}</span>`
+    : u.latest ? `<span class="badge ok">${ICON.check}Up to date</span> <span class="hint">LAM ${esc(u.current)} is the latest, released ${when2(u.latest.publishedAt)}</span>`
     : `<span class="hint">Not checked yet.</span>`;
   openSheet(`
     <div class="sheet-head">
       <span class="drive-ico file-ico">${ICON.gear}</span>
-      <div><h2>Settings</h2><div class="sub">Lumpy ${esc(S.state.version || "")} · library at ${esc(S.state.home || "")}</div></div>
+      <div><h2>Settings</h2><div class="sub">LAM ${esc(S.state.version || "")} · library at ${esc(S.state.home || "")}</div></div>
       <div class="actions"><button class="icon-btn" id="close" title="Close">${ICON.x}</button></div>
     </div>
     <div class="sheet-body">
@@ -3261,10 +3261,10 @@ async function openSettings(focus) {
             <div class="field"><label>Copies and checks</label>
               <label class="switch" style="margin-top:7px" title="One file at a time, reads held to about 150 MB/s: slower, but the Mac and the drive stay responsive for whoever is editing">Gentle mode <input type="checkbox" data-pref="gentle" ${pf.gentle ? "checked" : ""}></label></div>
             <div class="field"><label>Keep drives awake <span class="hint">· a tiny file is written and removed on every plugged-in spinning drive, so none spins down and stalls the next read; SSDs and cards are left alone, and any drive can opt out in its details</span></label>
-              <label class="switch" style="margin-top:7px">Keep spinning drives awake while Lumpy is open <input type="checkbox" data-pref="keepAwake" ${pf.keepAwake ? "checked" : ""}></label>
+              <label class="switch" style="margin-top:7px">Keep spinning drives awake while LAM is open <input type="checkbox" data-pref="keepAwake" ${pf.keepAwake ? "checked" : ""}></label>
               <div style="display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap"><label class="select"><select class="plain" data-pref="keepAwakeMinutes">${[[1, "Touch every minute"], [2, "Every 2 minutes"], [5, "Every 5 minutes"], [10, "Every 10 minutes"]].map(([v, l]) => `<option value="${v}" ${+(pf.keepAwakeMinutes || 5) === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-              <label class="switch" title="Runs macOS's caffeinate while Lumpy is open: the Mac won't idle-sleep, though the display still can. Drives can only be kept awake while the Mac is.">Keep the Mac awake too <input type="checkbox" data-pref="keepMacAwake" ${pf.keepMacAwake ? "checked" : ""}></label></div></div>
-            <div class="field"><label>Rescan plugged-in drives while Lumpy is open <span class="hint">· off is recommended: a rescan reads every folder, which can get in the way of editing</span></label>
+              <label class="switch" title="Runs macOS's caffeinate while LAM is open: the Mac won't idle-sleep, though the display still can. Drives can only be kept awake while the Mac is.">Keep the Mac awake too <input type="checkbox" data-pref="keepMacAwake" ${pf.keepMacAwake ? "checked" : ""}></label></div></div>
+            <div class="field"><label>Rescan plugged-in drives while LAM is open <span class="hint">· off is recommended: a rescan reads every folder, which can get in the way of editing</span></label>
               <select class="plain" data-pref="rescanMinutes">${[[0, "Only when plugged in, or by hand"], [15, "Every 15 minutes"], [60, "Every hour"], [240, "Every 4 hours"]].map(([v, l]) => `<option value="${v}" ${+pf.rescanMinutes === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
             <div class="field"><label>Folder exclusions <span class="hint">· names left out of library scans at any depth; a trailing * matches a prefix</span></label><input data-pref="exclude" value="${esc(pf.exclude)}" placeholder=".git, node_modules, Private, Render*" spellcheck="false"></div>
           </div>
@@ -3293,14 +3293,14 @@ async function openSettings(focus) {
         </div></div>
 
       <div class="sec" id="sec-updates"><div class="sec-title">${ICON.up}Updates
-          <div class="right">${u.installed && native ? `<button class="btn small primary" id="upd-relaunch">Relaunch Lumpy</button>` : u.available && !u.installing ? `<button class="btn small primary" id="upd-install">Install ${esc(u.latest.version)}</button>` : ""}<button class="btn small" id="upd-check" ${u.checking ? "disabled" : ""}>${u.checking ? "Checking…" : "Check now"}</button></div></div>
+          <div class="right">${u.installed && native ? `<button class="btn small primary" id="upd-relaunch">Relaunch LAM</button>` : u.available && !u.installing ? `<button class="btn small primary" id="upd-install">Install ${esc(u.latest.version)}</button>` : ""}<button class="btn small" id="upd-check" ${u.checking ? "disabled" : ""}>${u.checking ? "Checking…" : "Check now"}</button></div></div>
         <div class="box">
           <div class="pub-last" style="margin:0 0 10px">${updStatus}</div>
           ${u.available && u.latest.notes ? `<details class="notes"><summary>What's new in ${esc(u.latest.version)}</summary><pre>${esc(u.latest.notes)}</pre></details>` : ""}
           <p class="hint" style="margin:0 0 10px">Updates replace ${esc(u.target || "the app")} in place; the library is untouched. ${native ? "" : "From Terminal: <code>lumpy update</code>."}</p>
           <div class="fields">
-            <div class="field"><label>Check for updates</label><label class="switch" style="margin-top:7px">Twice a day while Lumpy is open <input type="checkbox" id="upd-auto" ${u.auto ? "checked" : ""}></label></div>
-            <div class="field"><label>GitHub token <span class="hint">· optional; only needed if the Lumpy repository is made private</span></label><input id="upd-token" type="password" value="${u.hasToken ? "••••••••••••" : ""}" placeholder="github_pat_…" autocomplete="off"></div>
+            <div class="field"><label>Check for updates</label><label class="switch" style="margin-top:7px">Twice a day while LAM is open <input type="checkbox" id="upd-auto" ${u.auto ? "checked" : ""}></label></div>
+            <div class="field"><label>GitHub token <span class="hint">· optional; only needed if the LAM repository is made private</span></label><input id="upd-token" type="password" value="${u.hasToken ? "••••••••••••" : ""}" placeholder="github_pat_…" autocomplete="off"></div>
           </div>
         </div></div>
       <div class="sec"><div class="sec-title">${ICON.history}Library
@@ -3308,19 +3308,19 @@ async function openSettings(focus) {
         <div class="box">
           <dl class="kv"><dt>Location</dt><dd class="mono">${esc(lib.path || "")}</dd><dt>Size</dt><dd>${bytes(lib.bytes || 0)} <span class="hint">· ${(lib.drives || 0).toLocaleString()} drives · ${(lib.files || 0).toLocaleString()} files · ${(lib.media || 0).toLocaleString()} clips · ${(lib.events || 0).toLocaleString()} history entries</span></dd></dl>
           <div class="path-row" style="margin:12px 0 0"><input class="path-input" id="lib-folder" placeholder="${esc(lib.default || "")}" value="${esc(lib.location || "")}">${native ? `<button class="btn" id="lib-pick">Choose…</button>` : ""}<button class="btn" id="lib-move">Move library here</button></div>
-          <p class="hint" style="margin:6px 0 0">Keeps the library on an external drive or a synced folder instead of this Mac. The library is copied there and Lumpy relaunches on it; the old copy stays until you delete it. Leave empty to go back to the default folder.</p>
-          <div class="pub-last" style="margin-top:14px"><button class="btn small danger" id="lib-clear-history">Clear history…</button><button class="btn small danger" id="lib-clear-drives">Forget every drive…</button><span class="hint">These only change Lumpy's library. Files on your drives are never touched.</span></div>
+          <p class="hint" style="margin:6px 0 0">Keeps the library on an external drive or a synced folder instead of this Mac. The library is copied there and LAM relaunches on it; the old copy stays until you delete it. Leave empty to go back to the default folder.</p>
+          <div class="pub-last" style="margin-top:14px"><button class="btn small danger" id="lib-clear-history">Clear history…</button><button class="btn small danger" id="lib-clear-drives">Forget every drive…</button><span class="hint">These only change LAM's library. Files on your drives are never touched.</span></div>
           <div id="lib-confirm"></div>
         </div></div>
 
       <div class="sec"><div class="sec-title">${ICON.globe}Status page for coworkers
           <div class="right">${last && last.ok && native ? `<button class="btn small" id="pub-open">${ICON.reveal}Open page</button>` : ""}<button class="btn small primary" id="pub-now" ${S.settings.publishing ? "disabled" : ""}>${S.settings.publishing ? "Publishing…" : "Publish now"}</button></div></div>
-        <p class="hint" style="margin:0 0 10px">A single web page with every drive, where it was last seen, each project's backup health and a file search, so the team can check without asking you. It's written whenever a job finishes, on the interval below while Lumpy is open, and once more when Lumpy quits. <code>lumpy publish</code> does the same from Terminal.</p>
+        <p class="hint" style="margin:0 0 10px">A single web page with every drive, where it was last seen, each project's backup health and a file search, so the team can check without asking you. It's written whenever a job finishes, on the interval below while LAM is open, and once more when LAM quits. <code>lumpy publish</code> does the same from Terminal.</p>
         <div class="box">
           <label class="switch" style="margin-bottom:12px">Publish the status page <input type="checkbox" id="pub-enabled" ${p.enabled ? "checked" : ""}></label>
           <div class="fields">
-            <div class="field"><label>Page title</label><input id="pub-title" value="${esc(p.title)}" placeholder="Lumpy status"></div>
-            <div class="field"><label>Refresh while Lumpy is open</label><select class="plain" id="pub-interval">${[[0, "Only after jobs and on quit"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [30, "Every 30 minutes"], [60, "Every hour"], [240, "Every 4 hours"]].map(([v, l]) => `<option value="${v}" ${+p.interval === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+            <div class="field"><label>Page title</label><input id="pub-title" value="${esc(p.title)}" placeholder="LAM status"></div>
+            <div class="field"><label>Refresh while LAM is open</label><select class="plain" id="pub-interval">${[[0, "Only after jobs and on quit"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [30, "Every 30 minutes"], [60, "Every hour"], [240, "Every 4 hours"]].map(([v, l]) => `<option value="${v}" ${+p.interval === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
             <div class="field wide"><label>Write the page into this folder <span class="hint">· a Dropbox, iCloud Drive or shared folder is the simplest way to share it</span></label>
               <div class="path-row" style="margin:0"><input class="path-input" id="pub-folder" value="${esc(p.folder)}" placeholder="${esc(S.settings.defaultFolder)}">${native ? `<button class="btn" id="pub-pick">Choose…</button>` : ""}</div></div>
             <div class="field wide"><label>Also upload to a web server <span class="hint">· HTTP PUT of index.html and status.json under this URL, optional</span></label><input id="pub-url" value="${esc(p.url)}" placeholder="https://status.example.com/lumpy/"></div>
@@ -3341,7 +3341,7 @@ async function openSettings(focus) {
   };
   $("#upd-check").onclick = async () => {
     const b = $("#upd-check"); b.disabled = true; b.textContent = "Checking…";
-    try { const r = await api("/api/update/check", { method: "POST" }); loadState(); openSettings("updates"); if (r.error) toast(r.error, true); else toast(r.available ? `Lumpy ${r.latest.version} is available` : "Lumpy is up to date"); }
+    try { const r = await api("/api/update/check", { method: "POST" }); loadState(); openSettings("updates"); if (r.error) toast(r.error, true); else toast(r.available ? `LAM ${r.latest.version} is available` : "LAM is up to date"); }
     catch (err) { toast(err.message, true); b.disabled = false; b.textContent = "Check now"; }
   };
   const ui = $("#upd-install");
@@ -3393,7 +3393,7 @@ async function openSettings(focus) {
   $("#lib-move").onclick = async () => {
     const folder = $("#lib-folder").value.trim();
     const box = $("#lib-confirm");
-    box.innerHTML = `<div class="confirm"><div><b>Move the library to ${esc(folder || lib.default)}?</b><br>Lumpy copies it there and relaunches on the copy. ${native ? "" : "Restart lumpy ui afterwards."}</div><div class="confirm-actions"><button class="btn" id="lm-no">Cancel</button><button class="btn primary" id="lm-yes">Move and relaunch</button></div></div>`;
+    box.innerHTML = `<div class="confirm"><div><b>Move the library to ${esc(folder || lib.default)}?</b><br>LAM copies it there and relaunches on the copy. ${native ? "" : "Restart lumpy ui afterwards."}</div><div class="confirm-actions"><button class="btn" id="lm-no">Cancel</button><button class="btn primary" id="lm-yes">Move and relaunch</button></div></div>`;
     $("#lm-no").onclick = () => (box.innerHTML = "");
     $("#lm-yes").onclick = async () => {
       try { const r = await api("/api/library/move", { method: "POST", body: { folder } }); toast("Library copied to " + r.path + (native ? ". Relaunching…" : ". Restart lumpy ui to use it.")); if (native) setTimeout(() => nativeCall("relaunch"), 800); }
@@ -3402,7 +3402,7 @@ async function openSettings(focus) {
   };
   const clear = (what, text) => async () => {
     const box = $("#lib-confirm");
-    box.innerHTML = `<div class="confirm"><div><b>${text}</b><br>This only changes Lumpy's library; nothing on any drive is touched.</div><div class="confirm-actions"><button class="btn" id="lc-no">Cancel</button><button class="btn primary danger-fill" id="lc-yes">${what === "drives" ? "Forget every drive" : "Clear history"}</button></div></div>`;
+    box.innerHTML = `<div class="confirm"><div><b>${text}</b><br>This only changes LAM's library; nothing on any drive is touched.</div><div class="confirm-actions"><button class="btn" id="lc-no">Cancel</button><button class="btn primary danger-fill" id="lc-yes">${what === "drives" ? "Forget every drive" : "Clear history"}</button></div></div>`;
     $("#lc-no").onclick = () => (box.innerHTML = "");
     $("#lc-yes").onclick = async () => { try { await api("/api/library/clear", { method: "POST", body: { what } }); toast(what === "drives" ? "Library emptied" : "History cleared"); await loadState(); openSettings(); } catch (e) { toast(e.message, true); } };
   };
@@ -3735,7 +3735,7 @@ function renderMap() {
       ${m.nodes.map(node).join("")}
     </div>
     <div class="map-legend" title="Drag a drive within its island to reorder, onto a project to add it, out of its island to take it out · drag an island by its header or background · ⌘ + scroll zooms"><span><i class="dot"></i>${live.length} plugged in</span>${S.state.awake && S.state.awake.on ? `<span title="Keep drives awake is on">${ICON_TXT.coffee}${(S.state.awake.drives || []).length} kept awake</span>` : ""}</div>
-    <div class="map-tools"><button class="icon-btn" data-map="out" title="Zoom out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button class="icon-btn" data-map="in" title="Zoom in">${ICON.plus}</button><button class="btn small" data-map="fit">Fit</button><button class="btn small" data-map="arrange" title="Put every node back where Lumpy lays it out">Arrange</button></div>
+    <div class="map-tools"><button class="icon-btn" data-map="out" title="Zoom out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button class="icon-btn" data-map="in" title="Zoom in">${ICON.plus}</button><button class="btn small" data-map="fit">Fit</button><button class="btn small" data-map="arrange" title="Put every node back where LAM lays it out">Arrange</button></div>
     ${sel ? mapCard(m, sel) : ""}
   </div>`;
   if (!MAP.fitted) { mapFit(m); MAP.fitted = true; }
@@ -4042,16 +4042,16 @@ async function renderSpace1() {
     <div class="page-bar"><div class="toolbar-title">${ICON.pie}Space</div>
       <label class="select"><select id="sp-place">${SP.places.map((p) => `<option value="${esc(p.path)}" ${p.path === SP.root ? "selected" : ""}>${p.where ? esc(p.where) + " › " : ""}${esc(p.name)}${spaceOnly ? (p.done ? ` · ${bytes(p.measured)}` : "") : (p.size ? ` · ${bytes(p.size - p.free)} of ${bytes(p.size)} used` : "")}</option>`).join("")}</select></label>
       ${spaceOnly && native && SP.places.length ? `<button class="icon-btn" id="sp-forget" title="Forget this folder (nothing in it is touched)">${ICON.x}</button>` : ""}
-      ${spaceOnly && native ? `<button class="btn" id="sp-add" title="Grant Lumpy a folder from the Files app: On My iPad, a plugged-in drive, iCloud Drive, or a folder another app shows there">${ICON.plus}Add folder…</button>` : ""}
+      ${spaceOnly && native ? `<button class="btn" id="sp-add" title="Grant LAM a folder from the Files app: On My iPad, a plugged-in drive, iCloud Drive, or a folder another app shows there">${ICON.plus}Add folder…</button>` : ""}
       ${SP.places.length ? `<button class="btn ${d ? "" : "primary"}" id="sp-scan" ${SP.busy ? "disabled" : ""}>${SP.busy ? "Measuring…" : d ? ICON.refresh + "Measure again" : ICON.play + "Measure"}</button>` : ""}
       ${place.size && !spaceOnly ? `<span class="pills"><span class="pill">Used:<b>${bytes(place.size - place.free)}</b></span><span class="pill">Free:<b>${bytes(place.free)}</b></span>${d ? `<span class="pill" title="What the measurement found; the rest is hidden system files, snapshots and purgeable space">Measured:<b>${bytes(d.total)}</b></span>` : ""}</span>` : ""}
       <div class="right">${SP.sel.size ? `<button class="btn danger" id="sp-trash">${ICON.trash}${spaceOnly ? `Delete ${SP.sel.size}…` : `Move ${SP.sel.size} to the Trash…`}</button>` : ""}</div>
     </div>
-    ${spaceOnly && !SP.places.length ? `<div class="empty">${ICON.pie}<h2>Add a folder to measure</h2><p>Lumpy for iPad measures the folders you grant it from the Files app: On My iPad, a drive on the USB-C port, iCloud Drive, or a folder another app shows there, such as DaVinci Resolve's. Tap <b>Add folder…</b>, choose one, and then <b>Measure</b>.</p></div>` : ""}
+    ${spaceOnly && !SP.places.length ? `<div class="empty">${ICON.pie}<h2>Add a folder to measure</h2><p>LAM for iPad measures the folders you grant it from the Files app: On My iPad, a drive on the USB-C port, iCloud Drive, or a folder another app shows there, such as DaVinci Resolve's. Tap <b>Add folder…</b>, choose one, and then <b>Measure</b>.</p></div>` : ""}
     ${SP.busy ? `<div class="empty">${loadingGlyph("")}<h2>Measuring ${esc(place.name || SP.root)}</h2><p id="sp-prog">${bytes(SP.data && SP.data.bytes || 0)} so far · see Activity for the folder it's reading</p></div>`
-    : !d ? `<div class="empty">${ICON.pie}<h2>What's taking the room?</h2><p>Lumpy measures every folder on ${esc(place.name || "the disk")} and draws it as rings: the bigger the slice, the more it holds. Click a slice to look inside, hover for its size, tick the things to go and move them to the Trash in one go. Nothing is touched until you say so.</p><p><button class="btn primary" id="sp-scan2">${ICON.play}Measure ${esc(place.name || "")}</button></p></div>`
+    : !d ? `<div class="empty">${ICON.pie}<h2>What's taking the room?</h2><p>LAM measures every folder on ${esc(place.name || "the disk")} and draws it as rings: the bigger the slice, the more it holds. Click a slice to look inside, hover for its size, tick the things to go and move them to the Trash in one go. Nothing is touched until you say so.</p><p><button class="btn primary" id="sp-scan2">${ICON.play}Measure ${esc(place.name || "")}</button></p></div>`
     : `<div class="sp-body ${SP.view === "move" ? "mv" : ""}">
-        ${SP.view === "move" ? "" : `<div class="sp-hero" id="sp-hero"><div class="sp-chart" id="sp-chart">${sunburst(d.node)}${spaceOnly ? `<p class="hint sp-cover">${bytes(d.total)} is what iOS lets Lumpy see here. The rest of the iPad is in Settings › General › iPad Storage.</p>` : ""}</div></div>`}
+        ${SP.view === "move" ? "" : `<div class="sp-hero" id="sp-hero"><div class="sp-chart" id="sp-chart">${sunburst(d.node)}${spaceOnly ? `<p class="hint sp-cover">${bytes(d.total)} is what iOS lets LAM see here. The rest of the iPad is in Settings › General › iPad Storage.</p>` : ""}</div></div>`}
         <div class="sp-side">
           <div class="seg sp-views" id="sp-views">${[["folders", "Folders"], ["dupes", "Duplicates"], ["old", spaceOnly ? "Untouched" : "Not touched in a year"], ["move", "Move files"], ["negs", "Negatives"]].map(([v, l]) => `<button data-spv="${v}" class="${SP.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
           ${SP.view === "dupes" ? spaceDupesHTML() : SP.view === "old" ? spaceOldHTML() : SP.view === "move" ? spaceMoveHTML() : SP.view === "negs" ? spaceNegsHTML() : `
@@ -4208,7 +4208,7 @@ function fillNativeThumbs() {
   next(); next(); next();
 }
 // spacePeek shows one file large, with the others in the same folder a
-// key press away. A file Lumpy can't render says why.
+// key press away. A file LAM can't render says why.
 function spacePeek(rel, d, files) {
   const here = SP.at ? SP.at + "/" : "";
   const list = files ? files.map((f) => f.rel) : (d.node.children || []).filter((c) => !c.dir && !c.rest && spPreviewable(c.name)).map((c) => here + c.name);
@@ -4223,7 +4223,7 @@ function spacePeek(rel, d, files) {
     if (c.size && !c.bytes) c.bytes = c.size;
     const src = `/api/space/thumb?path=${encodeURIComponent(SP.root)}&rel=${encodeURIComponent(p)}&w=1600&t=${token}`;
     const isClip = SP_KIND[(p.split(".").pop() || "").toLowerCase()] === "video";
-    openSheet(`<div class="sheet-head"><div><h2>${esc(p.split("/").pop())}</h2><div class="sub">${bytes(c.bytes || 0)} · ${i + 1} of ${list.length}${spaceOnly ? "" : ` ${files ? "listed" : "in this folder"} · ← → to step through`}</div></div><div class="actions">${SP.view === "folders" ? `<button class="icon-btn" data-pk-tag="${esc(p)}" title="Tag colour">${ICON.tag}</button><button class="icon-btn" data-pk-rename="${esc(p)}" title="Rename">${ICON.edit}</button><button class="icon-btn" data-pk-move="${esc(p)}" title="Move to another folder">${ICON.folder}</button>` : ""}${native && spaceOnly ? `<button class="btn small" data-sp-ql="${esc(p)}" title="The system's own viewer, inside Lumpy">${ICON.eye}Open</button>` : ""}${native && !spaceOnly ? `<button class="btn small" data-sp-reveal="${esc(p)}">${ICON.reveal}Show in Finder</button>` : ""}<button class="icon-btn" id="pk-prev" ${i ? "" : "disabled"}>${ICON.back}</button><button class="icon-btn" id="pk-next" ${i < list.length - 1 ? "" : "disabled"}>${ICON.right}</button><button class="icon-btn" id="pk-close">${ICON.x}</button></div></div>
+    openSheet(`<div class="sheet-head"><div><h2>${esc(p.split("/").pop())}</h2><div class="sub">${bytes(c.bytes || 0)} · ${i + 1} of ${list.length}${spaceOnly ? "" : ` ${files ? "listed" : "in this folder"} · ← → to step through`}</div></div><div class="actions">${SP.view === "folders" ? `<button class="icon-btn" data-pk-tag="${esc(p)}" title="Tag colour">${ICON.tag}</button><button class="icon-btn" data-pk-rename="${esc(p)}" title="Rename">${ICON.edit}</button><button class="icon-btn" data-pk-move="${esc(p)}" title="Move to another folder">${ICON.folder}</button>` : ""}${native && spaceOnly ? `<button class="btn small" data-sp-ql="${esc(p)}" title="The system's own viewer, inside LAM">${ICON.eye}Open</button>` : ""}${native && !spaceOnly ? `<button class="btn small" data-sp-reveal="${esc(p)}">${ICON.reveal}Show in Finder</button>` : ""}<button class="icon-btn" id="pk-prev" ${i ? "" : "disabled"}>${ICON.back}</button><button class="icon-btn" id="pk-next" ${i < list.length - 1 ? "" : "disabled"}>${ICON.right}</button><button class="icon-btn" id="pk-close">${ICON.x}</button></div></div>
       <div class="sheet-body peek"><div class="peek-box">${loadingGlyph("Rendering…")}</div></div>`, true);
     $("#pk-close").onclick = close;
     const bx = $(".peek-box"); if (bx) { bx.ontouchstart = swipe.start; bx.ontouchend = swipe.end; }
@@ -4265,7 +4265,7 @@ function spacePeek(rel, d, files) {
         url = URL.createObjectURL(await res.blob());
       }
       const box = $(".peek-box"); if (box) box.innerHTML = `<img src="${url}" alt="">`;
-    } catch (e) { const box = $(".peek-box"); if (box) box.innerHTML = `<div class="empty">${ICON.warn}<h2>No preview</h2><p>${esc(e.message)}</p><p class="hint">If this is a DPX or DNG Lumpy should read, tell the developer which camera or app wrote it.</p></div>`; }
+    } catch (e) { const box = $(".peek-box"); if (box) box.innerHTML = `<div class="empty">${ICON.warn}<h2>No preview</h2><p>${esc(e.message)}</p><p class="hint">If this is a DPX or DNG LAM should read, tell the developer which camera or app wrote it.</p></div>`; }
   };
   draw();
 }
@@ -4276,13 +4276,13 @@ function spaceCoverage(d, place) {
   const used = place.size - place.free, rest = Math.max(0, used - d.total);
   const isHome = SP.root !== "/";
   if (rest < used * 0.05 && !d.unreadable) return "";
-  return `<div class="alert" style="margin:0 0 12px"><b>${bytes(d.total)} of the ${bytes(used)} used is here.</b> ${isHome ? `Home is one part of the disk: apps, macOS itself, other users and system data live outside it. <button class="btn small" data-sp-root="/">Measure Macintosh HD</button>` : "The rest is system data, local Time Machine snapshots and purgeable space that macOS doesn't let any app measure; Finder's Storage settings can clear snapshots. Your files are counted once, under Users, Applications and Library; the Data volume's second mount at System › Volumes is left out."}${d.unreadable ? ` <span style="display:block;margin-top:6px">${d.unreadable} folder${d.unreadable === 1 ? "" : "s"} couldn't be read: macOS keeps parts of Library (Mail, Messages, Safari, some app data) from apps without <b>Full Disk Access</b>. ${native ? `<button class="btn small" data-sp-fda>Open Privacy &amp; Security…</button>` : "System Settings → Privacy &amp; Security → Full Disk Access"}, add Lumpy, then Measure again.</span>` : ""}</div>`;
+  return `<div class="alert" style="margin:0 0 12px"><b>${bytes(d.total)} of the ${bytes(used)} used is here.</b> ${isHome ? `Home is one part of the disk: apps, macOS itself, other users and system data live outside it. <button class="btn small" data-sp-root="/">Measure Macintosh HD</button>` : "The rest is system data, local Time Machine snapshots and purgeable space that macOS doesn't let any app measure; Finder's Storage settings can clear snapshots. Your files are counted once, under Users, Applications and Library; the Data volume's second mount at System › Volumes is left out."}${d.unreadable ? ` <span style="display:block;margin-top:6px">${d.unreadable} folder${d.unreadable === 1 ? "" : "s"} couldn't be read: macOS keeps parts of Library (Mail, Messages, Safari, some app data) from apps without <b>Full Disk Access</b>. ${native ? `<button class="btn small" data-sp-fda>Open Privacy &amp; Security…</button>` : "System Settings → Privacy &amp; Security → Full Disk Access"}, add LAM, then Measure again.</span>` : ""}</div>`;
 }
 function spaceDupesHTML() {
   const dd = SP.dupes;
   if (!dd) return loadingGlyph("");
   if (dd.busy) return `<div class="empty">${loadingGlyph("")}<h2>Reading files that share a size</h2><p>${bytes(dd.hashed || 0)} read so far. Only files the same length as another are read, and each is checksummed in full, so a match is a real one. See Activity.</p></div>`;
-  if (!dd.ready) return `<div class="empty">${ICON.copy}<h2>Find the same file twice</h2><p>Lumpy compares every file of 1 MB or more by length, then reads the ones that share a length and checksums them, so two files count as the same only when their contents are. Takes a while on a big disk; it runs in Activity.</p><p><button class="btn primary" id="sp-dupes-go">${ICON.play}Find duplicates</button></p></div>`;
+  if (!dd.ready) return `<div class="empty">${ICON.copy}<h2>Find the same file twice</h2><p>LAM compares every file of 1 MB or more by length, then reads the ones that share a length and checksums them, so two files count as the same only when their contents are. Takes a while on a big disk; it runs in Activity.</p><p><button class="btn primary" id="sp-dupes-go">${ICON.play}Find duplicates</button></p></div>`;
   if (!dd.groups.length) return `<div class="alert ok" style="margin-top:8px"><b>No duplicates</b> among ${dd.candidates.toLocaleString()} files of 1 MB or more.</div>`;
   const kindOf = (p) => { const e = (p.split(".").pop() || "").toLowerCase(); return SP_KIND[e] || "other"; };
   const topOf = (p) => p.includes("/") ? p.slice(0, p.indexOf("/")) : "";
@@ -4588,7 +4588,7 @@ function spaceRecompress(pairs) {
     } catch (e) { toast(e.message, true); $("#rc-go").disabled = false; }
   };
 }
-// Archives: zip, 7z, rar, tar and gzip, unpacked in place by Lumpy
+// Archives: zip, 7z, rar, tar and gzip, unpacked in place by LAM
 // itself, so the iPad, whose Files app opens only zips, can open what
 // a lab or a client sends. A look inside comes first.
 function isArchive(name) { return /\.(zip|7z|rar|tar|tgz|tbz2?|txz|gz|bz2|xz)$/i.test(name); }
@@ -4609,7 +4609,7 @@ async function spaceUnpack(rel) {
         ${plan && plan.password ? `<div class="form-row"><label>Password</label><input class="path-input" id="up-pw" type="password" value="${esc(password)}" autocomplete="off"><button class="btn small" id="up-pw-go">Look inside</button></div>` : ""}
         ${plan && !plan.error ? `<div class="sp-list up-list">${plan.entries.filter((e) => !e.dir).slice(0, 60).map((e) => `<div class="sp-row"><span>${isArchive(e.name) ? ICON.unpack : spPreviewable(e.name) ? ICON.image || ICON.file : ICON.file}</span><span class="sp-name mono" title="${esc(e.name)}">${esc(e.name)}</span><span></span><span class="sp-size">${e.size < 0 ? "" : bytes(e.size)}</span><span></span></div>`).join("")}${plan.files > 60 ? `<p class="hint">… and ${(plan.files - 60).toLocaleString()} more</p>` : ""}</div>
         <label class="check-row" style="margin-top:10px"><input type="checkbox" id="up-trash"> Then ${spaceOnly ? "delete the archive" : "move the archive to the Trash"}, since everything is out of it</label>
-        <p class="hint">${plan.into ? "A new folder named after the archive, since its files sit loose at the top." : "The archive carries one folder, so that folder lands beside it as it is."} Hidden Finder leftovers (__MACOSX, .DS_Store) stay out. Each file keeps its date.</p>` : plan && plan.error && !plan.password ? `<p class="hint">Lumpy unpacks zip, 7z, rar, tar (plain, .gz, .bz2, .xz) and lone .gz files.</p>` : !plan ? loadingGlyph("") : ""}
+        <p class="hint">${plan.into ? "A new folder named after the archive, since its files sit loose at the top." : "The archive carries one folder, so that folder lands beside it as it is."} Hidden Finder leftovers (__MACOSX, .DS_Store) stay out. Each file keeps its date.</p>` : plan && plan.error && !plan.password ? `<p class="hint">LAM unpacks zip, 7z, rar, tar (plain, .gz, .bz2, .xz) and lone .gz files.</p>` : !plan ? loadingGlyph("") : ""}
       </div>
       <div class="sheet-foot"><button class="btn" id="up-cancel">Cancel</button><button class="btn primary" id="up-go" ${plan && !plan.error ? "" : "disabled"}>${ICON.unpack}Unpack</button></div>`, true);
     $("#up-close").onclick = $("#up-cancel").onclick = close;
@@ -4808,7 +4808,7 @@ async function spaceTrash(d) {
     const crit = checks.filter((c) => c.level === "critical").length;
     openSheet(`<div class="sheet-head"><h2>Before anything goes</h2><div class="actions"><button class="icon-btn" id="st-close">${ICON.x}</button></div></div>
       <div class="sheet-body">
-        <p class="hint" style="margin:0 0 10px">Lumpy looked at each item: where it sits, when it last changed, whether an app has it open, whether it belongs to a project, and whether the library holds a copy. ${crit ? `<b>${crit} critical item${crit === 1 ? " is" : "s are"} unticked</b>; tick ${crit === 1 ? "it" : "them"} only if you're sure.` : "Nothing here looks critical."}</p>
+        <p class="hint" style="margin:0 0 10px">LAM looked at each item: where it sits, when it last changed, whether an app has it open, whether it belongs to a project, and whether the library holds a copy. ${crit ? `<b>${crit} critical item${crit === 1 ? " is" : "s are"} unticked</b>; tick ${crit === 1 ? "it" : "them"} only if you're sure.` : "Nothing here looks critical."}</p>
         <div class="checks vd-list">${checks.map((c) => `<label class="vd-row ${c.level}"><input type="checkbox" data-vd="${esc(c.rel)}" ${on.has(c.rel) ? "checked" : ""}><span class="vd-main"><span class="vd-name">${esc(c.rel.split("/").pop())}<small class="hint mono">${esc(c.rel.includes("/") ? c.rel.slice(0, c.rel.lastIndexOf("/")) : "")}</small></span><span class="vd-why">${c.reasons.map(esc).join(" · ")}</span></span><span class="vd ${c.level}">${VD_LABEL[c.level] || c.level}</span><span class="sp-size">${bytes(c.bytes)}</span></label>`).join("")}</div>
         <p class="hint" style="margin:10px 0 0">${spaceOnly ? `${bytes(total)} is deleted for good: there is no Trash to put it back from on the iPad.` : `${bytes(total)} goes to the Trash through the Finder, so it can be put back. The space is freed when you empty the Trash.`}</p>
       </div>

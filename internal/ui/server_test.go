@@ -71,7 +71,7 @@ func TestAPIRequiresToken(t *testing.T) {
 	page, _ := http.Get(ts.URL + "/")
 	b, _ := io.ReadAll(page.Body)
 	page.Body.Close()
-	if !strings.Contains(string(b), "<title>Lumpy</title>") {
+	if !strings.Contains(string(b), "<title>LAM</title>") {
 		t.Fatal("page not served")
 	}
 }

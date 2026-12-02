@@ -15,7 +15,7 @@ import (
 )
 
 // uiCmd serves the app until interrupted. In --app mode (started by
-// Lumpy.app) it prints the URL as its first line and stops when the app
+// LAM.app) it prints the URL as its first line and stops when the app
 // closes its standard input.
 func uiCmd(ctx context.Context, c *cmdCtx) error {
 	p, err := catalog.DefaultPath()

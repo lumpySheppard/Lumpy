@@ -9,7 +9,7 @@ import (
 )
 
 // updateCmd checks GitHub Releases for a newer Lumpy and installs it:
-// the whole Lumpy.app when run from the app's own binary, else just the
+// the whole LAM.app when run from the app's own binary, else just the
 // lumpy binary. `lumpy update check` only looks.
 func updateCmd(ctx context.Context, c *cmdCtx) error {
 	token := c.db.Setting("update.token", "")
@@ -42,7 +42,7 @@ func updateCmd(ctx context.Context, c *cmdCtx) error {
 	}
 	what := "lumpy"
 	if target.Bundle != "" {
-		what = "Lumpy.app"
+		what = "LAM.app"
 	}
 	c.r.Info("OK    %s %s is installed. Quit and reopen Lumpy to run it.", what, rel.Version)
 	return nil

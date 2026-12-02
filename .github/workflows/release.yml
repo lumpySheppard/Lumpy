@@ -1,7 +1,7 @@
 name: Release
 
 # Publishes a version: Actions → Release → "Run workflow" → version
-# (e.g. 0.6.0). It takes the Lumpy.app that CI already built for the
+# (e.g. 0.6.0). It takes the LAM.app that CI already built for the
 # chosen commit (no macOS runner needed, so it starts at once), checks
 # the version inside, and attaches it with the bare binary and
 # SHA256SUMS to a GitHub Release at tag v<version>. The app's "Install
@@ -38,24 +38,24 @@ jobs:
           RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json databaseId,conclusion --jq '[.[] | select(.conclusion == "success")][0].databaseId')
           test -n "$RUN_ID" || { echo "CI has not finished green for $GITHUB_SHA yet; wait for it, then run this again"; exit 1; }
           echo "Using CI run $RUN_ID"
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n Lumpy-macOS -D app
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n LAM-macOS -D app
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n lumpy-macos-universal -D bin
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n Lumpy-iPad -D ipad
-          cp ipad/Lumpy-iPad-unsigned.ipa .
-          cp app/Lumpy-macOS.zip .
-          unzip -p Lumpy-macOS.zip Lumpy.app/Contents/Info.plist | grep -A1 CFBundleShortVersionString | grep -q "<string>$VERSION</string>"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n LAM-iPad -D ipad
+          cp ipad/LAM-iPad-unsigned.ipa .
+          cp app/LAM-macOS.zip .
+          unzip -p LAM-macOS.zip LAM.app/Contents/Info.plist | grep -A1 CFBundleShortVersionString | grep -q "<string>$VERSION</string>"
           cp bin/lumpy lumpy && chmod +x lumpy
           zip -q lumpy-macos-universal.zip lumpy
-          sha256sum Lumpy-macOS.zip lumpy-macos-universal.zip Lumpy-iPad-unsigned.ipa > SHA256SUMS
+          sha256sum LAM-macOS.zip lumpy-macos-universal.zip LAM-iPad-unsigned.ipa > SHA256SUMS
           cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ inputs.version }}
           target_commitish: ${{ github.sha }}
-          name: Lumpy ${{ inputs.version }}
+          name: LAM ${{ inputs.version }}
           generate_release_notes: true
           files: |
-            Lumpy-macOS.zip
+            LAM-macOS.zip
             lumpy-macos-universal.zip
-            Lumpy-iPad-unsigned.ipa
+            LAM-iPad-unsigned.ipa
             SHA256SUMS

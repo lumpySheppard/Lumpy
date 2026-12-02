@@ -113,7 +113,7 @@ func QueuedCheck(ctx context.Context, db *catalog.DB, v *volume.Volume, r *Repor
 		return
 	}
 	name := d.Title()
-	notify("Lumpy", fmt.Sprintf("Checking %s (%s). Keep it plugged in.", name, Bytes(d.Bytes)))
+	notify("LAM", fmt.Sprintf("Checking %s (%s). Keep it plugged in.", name, Bytes(d.Bytes)))
 	before := r.Failures()
 	if err := HashDrive(ctx, db, v, true, r); err != nil {
 		// Unplugged or interrupted: the check stays queued for next time.

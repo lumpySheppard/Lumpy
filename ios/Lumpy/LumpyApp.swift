@@ -1,4 +1,4 @@
-// Lumpy for iPad: the Space tab over the folders the Files app grants
+// LAM for iPad: the Space tab over the folders the Files app grants
 // (On My iPad, a plugged-in drive, iCloud Drive, and the folders other
 // apps expose there, DaVinci Resolve's among them). The engine runs
 // inside the app (Mobile.xcframework, from the Go code in mobile/) and
@@ -83,7 +83,7 @@ struct ContentView: View {
                 WebView(url: url).ignoresSafeArea(edges: .bottom)
             } else if let e = engine.error {
                 VStack(spacing: 12) {
-                    Text("Lumpy could not start").font(.headline)
+                    Text("LAM could not start").font(.headline)
                     Text(e).foregroundStyle(.secondary)
                 }.padding()
             } else {

@@ -1,4 +1,4 @@
-// Lumpy.app: a native window around Lumpy's interface. It starts the
+// LAM.app: a native window around LAM's interface. It starts the
 // bundled `lumpy ui --app` engine, shows its page in a WKWebView, and
 // gives the page native folder pickers, Save dialogs and Show in Finder.
 import Cocoa
@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             contentRect: NSRect(x: 0, y: 0, width: 1320, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
-        window.title = "Lumpy"
+        window.title = "LAM"
         window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             button.imagePosition = .imageLeading
             button.target = self
             button.action = #selector(togglePopover(_:))
-            button.toolTip = "Lumpy"
+            button.toolTip = "LAM"
         }
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "lumpy")
@@ -212,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let wasLive = was == nil || was == "running" || was == "queued"
             guard jobsPrimed, !live, wasLive else { continue }
             if let text = job["notify"] as? String, !text.isEmpty {
-                postNotification(title: job["title"] as? String ?? "Lumpy", body: text, id: "job-\(id)")
+                postNotification(title: job["title"] as? String ?? "LAM", body: text, id: "job-\(id)")
             }
         }
         jobsPrimed = true
@@ -230,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     func startEngine() {
         guard let bin = Bundle.main.url(forResource: "lumpy", withExtension: nil) else {
-            fail("The Lumpy engine is missing from the app bundle.")
+            fail("The LAM engine is missing from the app bundle.")
             return
         }
         let p = Process()
@@ -257,14 +257,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         p.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
                 guard let self = self, !self.quitting else { return }
-                self.fail("The Lumpy engine stopped (exit status \(proc.terminationStatus)). See ~/Library/Logs/Lumpy/app.log.")
+                self.fail("The LAM engine stopped (exit status \(proc.terminationStatus)). See ~/Library/Logs/Lumpy/app.log.")
             }
         }
         do {
             try p.run()
             engine = p
         } catch {
-            fail("Could not start the Lumpy engine: \(error.localizedDescription)")
+            fail("Could not start the LAM engine: \(error.localizedDescription)")
         }
     }
 
@@ -282,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     func fail(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "Lumpy can't continue"
+        alert.messageText = "LAM can't continue"
         alert.informativeText = message
         alert.alertStyle = .critical
         alert.runModal()
@@ -514,13 +514,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return i
         }
         let appMenu = NSMenu()
-        appMenu.addItem(item("About Lumpy", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""))
+        appMenu.addItem(item("About LAM", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""))
         appMenu.addItem(.separator())
-        appMenu.addItem(item("Hide Lumpy", #selector(NSApplication.hide(_:)), "h"))
+        appMenu.addItem(item("Hide LAM", #selector(NSApplication.hide(_:)), "h"))
         appMenu.addItem(item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
         appMenu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:)), ""))
         appMenu.addItem(.separator())
-        appMenu.addItem(item("Quit Lumpy", #selector(NSApplication.terminate(_:)), "q"))
+        appMenu.addItem(item("Quit LAM", #selector(NSApplication.terminate(_:)), "q"))
 
         let edit = NSMenu(title: "Edit")
         edit.addItem(item("Undo", Selector(("undo:")), "z"))
@@ -536,12 +536,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         view.addItem(item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
 
         let win = NSMenu(title: "Window")
-        win.addItem(item("Show Lumpy", #selector(showWindowAction), "0"))
+        win.addItem(item("Show LAM", #selector(showWindowAction), "0"))
         win.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
         win.addItem(item("Zoom", #selector(NSWindow.performZoom(_:)), ""))
         NSApp.windowsMenu = win
 
-        for (title, menu) in [("Lumpy", appMenu), ("Edit", edit), ("View", view), ("Window", win)] {
+        for (title, menu) in [("LAM", appMenu), ("Edit", edit), ("View", view), ("Window", win)] {
             let top = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             top.submenu = menu
             main.addItem(top)

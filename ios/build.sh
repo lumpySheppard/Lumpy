@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Lumpy for iPad: the engine as Mobile.xcframework (gomobile),
+# Builds LAM for iPad: the engine as Mobile.xcframework (gomobile),
 # then Lumpy.xcodeproj (XcodeGen). Needs Xcode, Go, and:
 #   go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init
 #   brew install xcodegen
@@ -21,10 +21,10 @@ if [ "${1:-}" = "--archive" ]; then
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -derivedDataPath ios/build build | tail -5
   # An unsigned .ipa, for sideloading with AltStore or Sideloadly on a
   # Mac that cannot run a current Xcode; they sign it with your Apple ID.
-  rm -rf ios/build/Payload ios/build/Lumpy-iPad-unsigned.ipa
+  rm -rf ios/build/Payload ios/build/LAM-iPad-unsigned.ipa
   mkdir -p ios/build/Payload
   cp -R ios/build/Build/Products/Release-iphoneos/Lumpy.app ios/build/Payload/
-  (cd ios/build && zip -qr Lumpy-iPad-unsigned.ipa Payload)
-  ls -la ios/build/Lumpy-iPad-unsigned.ipa
+  (cd ios/build && zip -qr LAM-iPad-unsigned.ipa Payload)
+  ls -la ios/build/LAM-iPad-unsigned.ipa
 fi
 echo "Built ios/Lumpy.xcodeproj ($VERSION)"
