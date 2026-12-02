@@ -122,7 +122,7 @@ func walkPlace(root string, limit int, fn func(rel string, info os.FileInfo)) {
 			return nil
 		}
 		if d.IsDir() {
-			if bundleExts[strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))] {
+			if bundleExts[strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))] || systemDirs[name] {
 				return filepath.SkipDir
 			}
 			return nil
@@ -140,6 +140,12 @@ func walkPlace(root string, limit int, fn func(rel string, info os.FileInfo)) {
 		return nil
 	})
 }
+
+// systemDirs are folders a walk of a Mac's home or a whole volume
+// must not look inside: apps' support files, caches, icons and other
+// assets live there, and none of it is the person's own pictures.
+var systemDirs = map[string]bool{"Library": true, "Applications": true, "System": true, "Contents": true, "node_modules": true,
+	"Caches": true, "Application Support": true, "Containers": true, "Group Containers": true, "private": true, "usr": true, "opt": true, "bin": true, "sbin": true, "cores": true, "Volumes": true, "Network": true}
 
 // photoPairs finds every picture that exists as more than one file:
 // the one most like an original is the negative, the rest positives.

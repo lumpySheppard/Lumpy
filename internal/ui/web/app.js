@@ -4057,7 +4057,7 @@ async function renderSpace1() {
           ${SP.view === "dupes" ? spaceDupesHTML() : SP.view === "old" ? spaceOldHTML() : SP.view === "move" ? spaceMoveHTML() : SP.view === "negs" ? spaceNegsHTML() : `
           <div class="crumbs"><button class="crumb" data-sp-go="">${esc(place.name || SP.root)}</button>${crumbs.map((c, i) => `<span class="hint">›</span><button class="crumb" data-sp-go="${esc(crumbs.slice(0, i + 1).join("/"))}">${esc(c)}</button>`).join("")}</div>
           <div class="sp-head"><b>${bytes(d.node.bytes)}</b><span class="hint">· ${d.node.files.toLocaleString()} files · ${d.total ? Math.round((d.node.bytes / d.total) * 100) : 0}% of what was measured</span>
-            <span class="sp-head-acts">${(d.node.children || []).filter((c) => !c.dir && !c.rest).length >= 2 ? `<button class="btn small" id="sp-rename-all" title="Rename every file here by a pattern, in the order they were taken or numbered">${ICON.edit}Rename all…</button>` : ""}<button class="btn small" id="sp-mkdir" title="A new folder here">${ICON.plus}New folder</button>${(d.node.children || []).some((c) => !c.dir && !c.rest && spPreviewable(c.name)) ? `<div class="seg sp-mode" id="sp-mode" title="Show the pictures and clips here as thumbnails"><button data-spm="list" class="${SP.thumbs ? "" : "on"}">List</button><button data-spm="thumbs" class="${SP.thumbs ? "on" : ""}">Thumbnails</button></div>` : ""}</span></div>
+            <span class="sp-head-acts">${(d.node.children || []).filter((c) => !c.dir && !c.rest).length >= 3 ? `<button class="btn small" id="sp-tidy" title="Sort the files here into folders by what they are and what their names say: screenshots with plainer names, a project's files together, files that share a phrase together, then by kind. Nothing moves until you say so.">${ICON.wand}Tidy…</button>` : ""}${(d.node.children || []).filter((c) => !c.dir && !c.rest).length >= 2 ? `<button class="btn small" id="sp-rename-all" title="Rename every file here by a pattern, in the order they were taken or numbered">${ICON.edit}Rename all…</button>` : ""}<button class="btn small" id="sp-mkdir" title="A new folder here">${ICON.plus}New folder</button>${(d.node.children || []).some((c) => !c.dir && !c.rest && spPreviewable(c.name)) ? `<div class="seg sp-mode" id="sp-mode" title="Show the pictures and clips here as thumbnails"><button data-spm="list" class="${SP.thumbs ? "" : "on"}">List</button><button data-spm="thumbs" class="${SP.thumbs ? "on" : ""}">Thumbnails</button></div>` : ""}</span></div>
           ${SP.mkdir ? `<div class="sp-edit" style="margin:0 0 8px"><input class="path-input" id="sp-mkdir-name" placeholder="New folder name"><button class="btn small primary" id="sp-mkdir-go">Make folder</button><button class="btn small" id="sp-mkdir-cancel">Cancel</button></div>` : ""}
           ${!SP.at && place.size && !spaceOnly ? spaceCoverage(d, place) : ""}
           ${(d.suspects || []).length ? `<details class="sp-sus" ${SP.susOpen ? "open" : ""}><summary><b>Usual suspects</b><span class="hint">· ${bytes(d.suspects.reduce((t, x) => t + (x.risk === "keep" ? 0 : x.bytes), 0))} in caches, renders and leftovers that can go</span></summary>
@@ -4102,6 +4102,7 @@ async function renderSpace1() {
   const nn = document.querySelector("[data-sp-newname]"); if (nn) nn.onkeydown = (e) => { if (e.key === "Enter") document.querySelector("[data-sp-save]").click(); else if (e.key === "Escape") { SP.editing = null; renderSpace(); } };
   for (const b of document.querySelectorAll("[data-sp-move]")) b.onclick = () => spaceMoveDialog(d, b.dataset.spMove);
   if ($("#sp-rename-all")) $("#sp-rename-all").onclick = () => spaceRenameAll(d);
+  if ($("#sp-tidy")) $("#sp-tidy").onclick = () => spaceTidy();
   if ($("#sp-mkdir")) $("#sp-mkdir").onclick = () => { SP.mkdir = true; renderSpace().then(() => { const i = $("#sp-mkdir-name"); if (i) i.focus(); }); };
   if ($("#sp-mkdir-cancel")) $("#sp-mkdir-cancel").onclick = () => { SP.mkdir = false; renderSpace(); };
   if ($("#sp-mkdir-go")) { const go = async () => { const to = $("#sp-mkdir-name").value.trim(); if (!to) return; SP.mkdir = false; try { await spaceAct("mkdir", SP.at, to); } catch (e) { toast(e.message, true); renderSpace(); } }; $("#sp-mkdir-go").onclick = go; $("#sp-mkdir-name").onkeydown = (e) => { if (e.key === "Enter") go(); else if (e.key === "Escape") { SP.mkdir = false; renderSpace(); } }; }
@@ -4433,6 +4434,48 @@ async function spaceMoveUndo() {
 // order they were taken or numbered. A picture's files go together
 // (the raw beside the JPEG, the edit elsewhere in the place) and keep
 // their own endings.
+// spaceTidy: the engine's proposal for the folder open in Space, one
+// group per destination with every file ticked; untick what should
+// stay; Tidy moves the rest and writes a journal in the folder.
+async function spaceTidy() {
+  const folder = SP.at ? SP.at.split("/").pop() : (SP.places.find((p) => p.path === SP.root) || {}).name || "this folder";
+  const close = () => { $("#sheet").hidden = true; $("#scrim").hidden = true; };
+  openSheet(`<div class="sheet-head"><span class="n-tag">${ICON.wand}</span><div><h2>Tidy ${esc(folder)}</h2><div class="sub">Reading the names…</div></div><div class="actions"><button class="icon-btn" id="td-close" title="Close">${ICON.x}</button></div></div><div class="sheet-body" id="td-body">${loadingGlyph("")}</div>`);
+  $("#td-close").onclick = close;
+  let plan;
+  try { plan = await api(`/api/space/tidy?path=${encodeURIComponent(SP.root)}&rel=${encodeURIComponent(SP.at || "")}`); } catch (e) { $("#td-body").innerHTML = `<div class="alert bad">${esc(e.message)}</div>`; return; }
+  const KIND_ICON = { screenshots: ICON.camera, recordings: ICON.film, project: ICON.film, phrase: ICON.tag || ICON.folder, duplicates: ICON.copy, installers: ICON.drive, archives: ICON.folder, documents: ICON.doc || ICON.folder, images: ICON.image || ICON.camera, videos: ICON.film, audio: ICON.audio || ICON.folder, fonts: ICON.edit };
+  const on = plan.groups.map((g) => g.files.map(() => g.kind !== "duplicates"));
+  const draw = () => {
+    const picked = plan.groups.reduce((a, g, gi) => a + on[gi].filter(Boolean).length, 0);
+    const pbytes = plan.groups.reduce((a, g, gi) => a + g.files.reduce((b, f, fi) => b + (on[gi][fi] ? f.size : 0), 0), 0);
+    $("#sheet .sub").textContent = `${plan.total} files here · ${plan.groups.length} folder${plan.groups.length === 1 ? "" : "s"} proposed · ${plan.left} left as they are${plan.folders ? ` · ${plan.folders} folder${plan.folders === 1 ? "" : "s"} untouched` : ""}`;
+    $("#td-body").innerHTML = (plan.groups.length ? plan.groups.map((g, gi) => {
+      const all = on[gi].every(Boolean), some = on[gi].some(Boolean);
+      return `<details class="td-group ${some ? "" : "off"}" ${g.kind === "duplicates" || g.kind === "project" || g.kind === "phrase" || g.kind === "screenshots" ? "open" : ""}>
+        <summary><label class="td-check" onclick="event.stopPropagation()"><input type="checkbox" data-td-group="${gi}" ${all ? "checked" : ""} ${some && !all ? 'data-mixed="1"' : ""}></label><span class="td-ico">${KIND_ICON[g.kind] || ICON.folder}</span><b>${esc(g.name)}</b><span class="hint">· ${g.files.length} file${g.files.length === 1 ? "" : "s"} · ${bytes(g.bytes)} · ${esc(g.note)}</span></summary>
+        <div class="td-files">${g.files.map((f, fi) => `<label class="td-file"><input type="checkbox" data-td-file="${gi}|${fi}" ${on[gi][fi] ? "checked" : ""}><span class="mono">${esc(f.rel)}</span>${f.to.split("/").pop() !== f.rel ? `<span class="hint">→ ${esc(f.to.split("/").pop())}</span>` : ""}${f.why ? `<small class="hint">${esc(f.why)}</small>` : ""}<small class="hint td-size">${bytes(f.size)}</small></label>`).join("")}</div>
+      </details>`;
+    }).join("") : `<div class="empty" style="margin:20px auto">${ICON.check}<h2>Nothing to tidy</h2><p>The names here don't suggest any folders.</p></div>`) +
+      `<div class="sheet-foot"><span class="hint">${picked} file${picked === 1 ? "" : "s"} · ${bytes(pbytes)} to move · every move is written to a journal in the folder</span><button class="btn" id="td-cancel">Cancel</button><button class="btn primary" id="td-go" ${picked ? "" : "disabled"}>${ICON.wand}Tidy</button></div>`;
+    for (const cb of document.querySelectorAll("[data-td-group]")) { cb.indeterminate = !!cb.dataset.mixed; cb.onchange = () => { const gi = +cb.dataset.tdGroup; on[gi] = on[gi].map(() => cb.checked); draw(); }; }
+    for (const cb of document.querySelectorAll("[data-td-file]")) cb.onchange = () => { const [gi, fi] = cb.dataset.tdFile.split("|").map(Number); on[gi][fi] = cb.checked; draw(); };
+    $("#td-cancel").onclick = close;
+    $("#td-go").onclick = async () => {
+      const moves = [];
+      plan.groups.forEach((g, gi) => g.files.forEach((f, fi) => { if (on[gi][fi]) moves.push({ rel: f.rel, to: f.to }); }));
+      $("#td-go").disabled = true;
+      try {
+        const r = await api("/api/space/tidy", { method: "POST", body: { path: SP.root, rel: SP.at || "", moves } });
+        close();
+        toast(`Tidying ${folder}: ${moves.length} file${moves.length === 1 ? "" : "s"}`);
+        await waitForJob(r.job);
+        SP.data = null; SP.mv.files = null; spaceLoad();
+      } catch (e) { toast(e.message, true); $("#td-go").disabled = false; }
+    };
+  };
+  draw();
+}
 function spaceRenameAll(d) {
   const st = { pattern: localGet("space.renamePattern", "{date} {nn}"), by: localGet("space.renameBy", "date"), start: 1, partners: true, plan: null, err: "" };
   const close = () => { $("#sheet").hidden = true; $("#scrim").hidden = true; };

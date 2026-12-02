@@ -309,6 +309,8 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/space/organise", s.spaceOrganise)
 	api("GET /api/space/files", s.spaceFiles)
 	api("GET /api/space/folders", s.spaceFolders)
+	api("GET /api/space/tidy", s.spaceTidyPlan)
+	api("POST /api/space/tidy", s.spaceTidyRun)
 	api("GET /api/convert/tools", s.convertToolsInfo)
 	api("GET /api/convert/presets", s.convertPresetList)
 	api("POST /api/convert/probe", s.convertProbe)

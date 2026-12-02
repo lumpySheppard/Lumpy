@@ -897,6 +897,29 @@ says so and offers to measure Macintosh HD; when macOS kept folders
 from it (parts of Library are off limits without **Full Disk Access**),
 it says how many and opens Privacy & Security so Lumpy can be added.
 
+### Tidy a folder
+
+**Tidy…** in the Folders view of Space (any folder with three or more
+files: Downloads, Desktop, Documents) reads the names of the files
+directly in it and proposes a folder for each, then moves only what is
+ticked. Screenshots and screen recordings go into folders of their own
+with plainer names (`Screenshot 2026-11-30 at 2.22.01 PM.png` becomes
+`Screenshots/2026-11-30 14.22.01.png`); files whose names mention a
+project in the library go into a folder named after it; files that
+share a phrase with two or more others (`Brick trailer v1.mov`,
+`brick-trailer-music.wav`) go together; a second download of the same
+file (`invoice (1).pdf`, the same size as `invoice.pdf`) is offered as
+a Duplicate, unticked; the rest sort by kind into Installers, Archives,
+Documents, Images, Videos, Audio and Fonts. Folders already there are
+left alone, as are files the names say nothing about, and nothing is
+ever overwritten. Every move is written to a `_Lumpy tidy` journal in
+the folder, old path and new, in case anything needs undoing.
+
+On a Mac, Negatives, Move files and the other walks of a place skip
+`Library`, `Applications`, `System`, app bundles' `Contents`,
+`node_modules` and the like, so apps' icons and support assets never
+show up as somebody's pictures.
+
 ### Menu bar
 
 Lumpy.app also lives in the menu bar: the NAS glyph shows the running
