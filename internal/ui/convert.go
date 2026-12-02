@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -441,12 +442,12 @@ func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (str
 	if yd == "" {
 		return "", fmt.Errorf("yt-dlp is not installed")
 	}
-	began := time.Now().Add(-2 * time.Second)
-	args := []string{"--no-playlist", "--newline", "--no-warnings", "--no-colors",
+	before := mediaFilesIn(dir)
+	args := []string{"--no-playlist", "--newline", "--no-warnings", "--no-colors", "--no-mtime",
 		"--progress-template", "download:LUMPY %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s",
 		"-f", "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b", "--merge-output-format", "mp4",
 		"-P", dir, "-o", "%(title).120s.%(ext)s",
-		"--no-simulate", "--print", "after_move:LUMPYFILE %(filepath)s",
+		"--no-simulate", "--no-quiet", "--print", "after_move:LUMPYFILE %(filepath)s",
 		"--", link}
 	rep.Info("yt-dlp %s", strings.Join(quoteArgs(args), " "))
 	cmd := exec.CommandContext(ctx, yd, args...)
@@ -530,22 +531,40 @@ func fetchLink(ctx context.Context, rep *job.Report, nth, link, dir string) (str
 		}
 		rep.Info("%s is not there; looking for what the run left in %s", filepath.Base(file), dir)
 	}
-	if found := newestMediaSince(dir, began); found != "" {
-		rep.Info("Taking %s", filepath.Base(found))
+	// Whatever media file is in the folder now that was not there before.
+	after := mediaFilesIn(dir)
+	var fresh []string
+	for name := range after {
+		if !before[name] {
+			fresh = append(fresh, name)
+		}
+	}
+	sort.Strings(fresh)
+	if len(fresh) > 0 {
+		found := filepath.Join(dir, fresh[len(fresh)-1])
+		rep.Info("Taking %s", fresh[len(fresh)-1])
 		return found, nil
 	}
-	return "", fmt.Errorf("yt-dlp finished but left no media file in %s", dir)
+	names := make([]string, 0, len(after))
+	for name := range after {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) > 12 {
+		names = names[:12]
+	}
+	rep.Info("Media files in %s now: %s", dir, strings.Join(names, " | "))
+	return "", fmt.Errorf("yt-dlp finished but left no new media file in %s", dir)
 }
 
-// newestMediaSince is the newest video or audio file in dir written
-// since t, ignoring yt-dlp's partial files; "" when there is none.
-func newestMediaSince(dir string, t time.Time) string {
+// mediaFilesIn is the set of video and audio files directly in dir,
+// ignoring yt-dlp's partial files.
+func mediaFilesIn(dir string) map[string]bool {
+	out := map[string]bool{}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ""
+		return out
 	}
-	var best string
-	var bestAt time.Time
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -555,18 +574,11 @@ func newestMediaSince(dir string, t time.Time) string {
 		if strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".ytdl") || strings.HasPrefix(name, ".") {
 			continue
 		}
-		if !videoExts[ext] && ext != ".m4a" && ext != ".mp3" && ext != ".opus" && ext != ".webm" && ext != ".mkv" {
-			continue
-		}
-		fi, err := e.Info()
-		if err != nil || fi.ModTime().Before(t) {
-			continue
-		}
-		if fi.ModTime().After(bestAt) {
-			best, bestAt = filepath.Join(dir, name), fi.ModTime()
+		if videoExts[ext] || ext == ".m4a" || ext == ".mp3" || ext == ".opus" || ext == ".webm" || ext == ".mkv" {
+			out[name] = true
 		}
 	}
-	return best
+	return out
 }
 
 // resizeProgress starts a phase of the same name with the total
