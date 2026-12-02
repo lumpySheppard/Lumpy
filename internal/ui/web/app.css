@@ -104,14 +104,18 @@ details.notes pre { white-space: pre-wrap; font: 12px/1.5 inherit; color: var(--
 .sp-body { display: grid; grid-template-columns: minmax(360px, 46%) 1fr; gap: 22px; align-items: start; }
 .sp-chart { position: relative; }
 .sp-svg { width: 100%; height: auto; display: block; }
-.sp-seg { stroke: var(--bg); stroke-width: 1; stroke-linejoin: round; cursor: pointer; transition: opacity .12s; }
-.sp-rings { filter: url(#sp-soft); }
-.sp-svg { filter: drop-shadow(0 14px 30px rgba(0,0,0,.45)); overflow: visible; }
-:root[data-theme="light"] .sp-svg { filter: drop-shadow(0 12px 26px rgba(20,20,40,.16)); }
+.sp-seg { stroke: var(--bg); stroke-width: 1; stroke-linejoin: round; cursor: pointer; }
+/* No filters on the rings: a blur or a drop-shadow on an SVG of a
+   few thousand arcs is re-rendered on every hover and softens every
+   edge. The shadow under the chart is a plain box-shadow on a circle
+   behind it, drawn once. */
+.sp-svg { position: relative; z-index: 1; overflow: visible; }
+.sp-chart::before { content: ""; position: absolute; left: 7%; top: 7%; width: 86%; height: 86%; border-radius: 50%; box-shadow: 0 14px 34px rgba(0,0,0,.5), 0 0 60px rgba(0,0,0,.25); z-index: 0; pointer-events: none; }
+:root[data-theme="light"] .sp-chart::before { box-shadow: 0 12px 26px rgba(20,20,40,.16); }
 .sp-center { stroke-width: 1.5; }
 .sp-seg.rest { cursor: default; }
-.sp-chart:hover .sp-seg:not(.hot) { opacity: .45; }
-.sp-seg.hot { opacity: 1; stroke: var(--text); }
+.sp-chart.hovering .sp-seg { opacity: .45; }
+.sp-chart.hovering .sp-seg.hot { opacity: 1; stroke: var(--text); }
 .sp-center { fill: var(--panel); stroke: var(--line); cursor: pointer; }
 .sp-ct { fill: var(--text); font-size: 15px; font-weight: 700; letter-spacing: -.01em; font-variant-numeric: tabular-nums; pointer-events: none; }
 .sp-cs { fill: var(--muted); font-size: 10.5px; pointer-events: none; }
@@ -1409,7 +1413,7 @@ main.map-main { padding: 0; overflow: hidden; }
 :root.space-only .sp-row { font-size: 14px; } :root.space-only .sp-tiles { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
 :root.space-only .sp-tile-foot { font-size: 12.5px; padding: 8px 10px; }
 :root.space-only .sp-chart { max-width: min(60vw, 46vh, 440px); margin: 0 auto; }
-:root.space-only .sp-chart:hover .sp-seg:not(.hot) { opacity: 1; }
+:root.space-only .sp-chart.hovering .sp-seg { opacity: 1; }
 :root.space-only .sp-svg .sp-ct { font-size: 17px; } :root.space-only .sp-svg .sp-cs { font-size: 11px; }
 :root.space-only .sp-hero { position: sticky; top: calc(var(--hero-band, 200px) - var(--hero-h, 400px) - 10px); z-index: 3; background: var(--bg); padding: 4px 0 6px; }
 :root.space-only .sp-hero .sp-chart { transform: translateY(var(--s, 0px)) scale(var(--k, 1)); transform-origin: center top; }

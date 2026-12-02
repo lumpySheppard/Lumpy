@@ -4706,10 +4706,19 @@ async function spaceTick() {
 }
 // Whether shift was down for the click that is about to tick a box.
 document.addEventListener("pointerdown", (e) => { SP.shift = e.shiftKey; }, true);
+// spHover lights a folder's slice and its children, and dims the
+// rest. Only the slices that change are touched: the ones lit last
+// time go dark, the hovered one and its descendants (found by the
+// engine's attribute-prefix match) go hot.
+let spHot = [];
 function spHover(rel) {
   SP.hover = rel;
-  for (const el of document.querySelectorAll("[data-sp-row]")) el.classList.toggle("hot", el.dataset.spRow === rel);
-  for (const el of document.querySelectorAll("[data-sp-seg]")) el.classList.toggle("hot", rel !== null && (el.dataset.spSeg === rel || el.dataset.spSeg.startsWith(rel + "/")));
+  for (const el of document.querySelectorAll("[data-sp-row].hot")) if (el.dataset.spRow !== rel) el.classList.remove("hot");
+  if (rel !== null) { const row = document.querySelector(`[data-sp-row="${CSS.escape(rel)}"]`); if (row) row.classList.add("hot"); }
+  for (const el of spHot) el.classList.remove("hot");
+  spHot = rel === null ? [] : [...document.querySelectorAll(`[data-sp-seg="${CSS.escape(rel)}"], [data-sp-seg^="${CSS.escape(rel + "/")}"]`)];
+  for (const el of spHot) el.classList.add("hot");
+  const chart = $("#sp-chart"); if (chart) chart.classList.toggle("hovering", rel !== null);
   const tip = $("#sp-tip");
   if (!tip) return;
   const seg = rel !== null && document.querySelector(`[data-sp-seg="${CSS.escape(rel)}"]`);
@@ -4774,7 +4783,7 @@ function sunburst(node) {
   };
   walk(node, 0, 0, 2 * Math.PI, SP.at, 0);
   const Rmax = R0 + RING * RINGS;
-  return `<svg viewBox="0 0 ${size} ${size}" class="sp-svg"><defs><filter id="sp-soft" x="-2%" y="-2%" width="104%" height="104%"><feGaussianBlur stdDeviation="0.45"/></filter><radialGradient id="sp-shade" cx="${cx}" cy="${cy}" r="${Rmax}" gradientUnits="userSpaceOnUse"><stop offset="${(R0 / Rmax).toFixed(3)}" stop-color="#fff" stop-opacity=".10"/><stop offset="0.72" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".16"/></radialGradient></defs><g class="sp-rings">${segs.join("")}</g><circle class="sp-shade" cx="${cx}" cy="${cy}" r="${Rmax}" fill="url(#sp-shade)" pointer-events="none"/><circle class="sp-center" cx="${cx}" cy="${cy}" r="${R0 - 4}" data-sp-up="1"/><text class="sp-ct" x="${cx}" y="${cy - 4}" text-anchor="middle">${esc(bytes(node.bytes))}</text><text class="sp-cs" x="${cx}" y="${cy + 13}" text-anchor="middle">${SP.at ? (spaceOnly ? "tap to go up" : "click to go up") : esc((node.name || "").split("/").pop() || "disk")}</text></svg><div class="sp-tip" id="sp-tip" hidden></div>`;
+  return `<svg viewBox="0 0 ${size} ${size}" class="sp-svg"><defs><radialGradient id="sp-shade" cx="${cx}" cy="${cy}" r="${Rmax}" gradientUnits="userSpaceOnUse"><stop offset="${(R0 / Rmax).toFixed(3)}" stop-color="#fff" stop-opacity=".10"/><stop offset="0.72" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".16"/></radialGradient></defs><g class="sp-rings">${segs.join("")}</g><circle class="sp-shade" cx="${cx}" cy="${cy}" r="${Rmax}" fill="url(#sp-shade)" pointer-events="none"/><circle class="sp-center" cx="${cx}" cy="${cy}" r="${R0 - 4}" data-sp-up="1"/><text class="sp-ct" x="${cx}" y="${cy - 4}" text-anchor="middle">${esc(bytes(node.bytes))}</text><text class="sp-cs" x="${cx}" y="${cy + 13}" text-anchor="middle">${SP.at ? (spaceOnly ? "tap to go up" : "click to go up") : esc((node.name || "").split("/").pop() || "disk")}</text></svg><div class="sp-tip" id="sp-tip" hidden></div>`;
 }
 function wireSunburst(d) {
   const chart = $("#sp-chart");
