@@ -785,7 +785,11 @@ function renderConnected() {
   if (!st.volumes.length) {
     return `<div class="empty">${ICON.plug}<h2>No drives plugged in</h2><p>Connect a drive or card. LAM logs it as soon as it mounts.</p></div>`;
   }
-  let html = logged.length ? drivesHTML(logged) : "";
+  // A plugged-in drive with few checksums can only have its copies
+  // matched by name and size: say so, with the button.
+  const unproven = logged.filter((d) => d.files >= 20 && d.hashed / d.files < 0.5 && !d.busy && !d.labels.neverLog);
+  let html = unproven.length ? `<div class="alert warn" style="margin-bottom:14px"><b>${unproven.map((d) => esc(d.title)).join(", ")} ${unproven.length === 1 ? "has" : "have"} few checksums</b> (${unproven.map((d) => `${Math.round((d.hashed / d.files) * 100)}%`).join(", ")}). Without them, copies here can only be matched by name and size, so backups and Safe to format can't be proven. Checksumming reads every file once. ${unproven.map((d) => `<button class="btn small" data-hash="${esc(d.id)}" style="margin-left:4px">${ICON.shield}Checksum ${esc(d.title)}</button>`).join("")}</div>` : "";
+  html += logged.length ? drivesHTML(logged) : "";
   const extra = [...unlogged.map((v) => ({ v, never: false })), ...neverLog.filter((d) => !logged.includes(d)).map((d) => ({ v: st.volumes.find((x) => x.id === d.id), never: true }))];
   if (extra.length) {
     html += `<div class="section-head"><h2>Not logged</h2><span>${extra.length}</span></div><div class="grid">`;
@@ -1096,7 +1100,7 @@ function renderProjects() {
       <p>A project is the folders that hold one piece of work: a feature across five drives, or one music video that shares a shuttle with three other jobs. LAM shows how well it's backed up, wherever the copies are, and plans the copies that get every file onto two drives.</p>
       <p><button class="btn primary" id="find-projects">${ICON.search}Find projects on my drives…</button> <button class="btn" id="new-project">${ICON.plus}New project</button> <button class="btn" id="new-folder">${ICON.folder}New project folder…</button></p></div>`;
   } else {
-    main.innerHTML = `<div class="page-bar"><div class="toolbar-title">${ICON.film}Projects<span class="count">${ps.length}</span></div><div class="right"><button class="btn" id="pull-shots" title="Hand LAM an edit and it finds every clip's camera original across all drives">${ICON.clapper}Pull shots from an edit…</button><button class="btn" id="find-projects" title="Look through every logged drive for project folders">${ICON.search}Find projects…</button><button class="btn" id="new-folder" title="Make a project's folders from your Post Haste template">${ICON.folder}New project folder…</button><button class="btn primary" id="new-project">${ICON.plus}New project</button></div></div>
+    main.innerHTML = `<div class="page-bar"><div class="toolbar-title">${ICON.film}Projects<span class="count">${ps.length}</span></div><div class="right"><button class="btn" id="at-risk" title="Every camera original with one copy, on any drive, in any project or none">${ICON.warn}Footage at risk…</button><button class="btn" id="pull-shots" title="Hand LAM an edit and it finds every clip's camera original across all drives">${ICON.clapper}Pull shots from an edit…</button><button class="btn" id="find-projects" title="Look through every logged drive for project folders">${ICON.search}Find projects…</button><button class="btn" id="new-folder" title="Make a project's folders from your Post Haste template">${ICON.folder}New project folder…</button><button class="btn primary" id="new-project">${ICON.plus}New project</button></div></div>
       <div class="grid">${ps.map((p) => {
         const h = p.health;
         const bad = h.soleBytes + h.shortBytes;
@@ -1111,6 +1115,7 @@ function renderProjects() {
   $("#new-project").onclick = () => newProjectDialog([]);
   $("#find-projects").onclick = () => findProjectsDialog();
   if ($("#pull-shots")) $("#pull-shots").onclick = () => pullDialog();
+  if ($("#at-risk")) $("#at-risk").onclick = () => riskDialog();
   const nf = $("#new-folder");
   if (nf) nf.onclick = () => templateDialog();
 }
@@ -1163,7 +1168,7 @@ function renderProjectPage() {
       <input class="inline-input" id="proj-name" value="${esc(p.name)}" title="Rename">
       <label class="hint">Copies wanted <select class="plain" id="proj-target">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${p.target === n ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       <div class="swatches">${Object.entries(COLORS).map(([k, c]) => `<button class="swatch ${p.color === k ? "on" : ""}" data-pcolor="${k}" style="background:${c}" title="${k}"></button>`).join("")}</div>
-      <div class="right"><button class="btn" id="proj-consolidate" title="Plan a project that grew across many drives into one primary and one mirror per shooting day">${ICON.drive}Consolidate…</button><button class="btn" id="proj-tidy" title="Sort this project's loose files into the standard folders, then relink in Resolve">${ICON.folder}Tidy up…</button><button class="btn" id="proj-media" title="Every clip in this project with its codec, frame rate, timecode and log notes">${ICON.clapper}Clips</button><button class="btn" id="proj-media-csv" title="Clip list with metadata, for post">${ICON.export}Clips CSV…</button><button class="btn danger" id="proj-delete">Delete project</button></div>
+      <div class="right"><button class="btn" id="proj-consolidate" title="Plan a project that grew across many drives into one primary and one mirror per shooting day">${ICON.drive}Consolidate…</button><button class="btn" id="proj-tidy" title="Sort this project's loose files into the standard folders, then relink in Resolve">${ICON.folder}Tidy up…</button><button class="btn" id="proj-stray" title="Clips of this project found outside its folders, by clip name or camera reel: a shoot that was never added, a TEMP folder on the edit drive">${ICON.search}Outside the project…</button><button class="btn" id="proj-media" title="Every clip in this project with its codec, frame rate, timecode and log notes">${ICON.clapper}Clips</button><button class="btn" id="proj-media-csv" title="Clip list with metadata, for post">${ICON.export}Clips CSV…</button><button class="btn danger" id="proj-delete">Delete project</button></div>
     </div>
 
     ${masterSection(data)}
@@ -1508,6 +1513,7 @@ function wireProjectPage(p, kept) {
   wireMaster(S.projectData, kept);
   wireCards(p);
   $("#proj-tidy").onclick = () => tidyDialog(p);
+  $("#proj-stray").onclick = () => strayDialog(p);
   $("#proj-consolidate").onclick = () => consolidateDialog(p);
   $("#proj-media").onclick = () => { S.media = { project: String(p.id), drive: "", kind: "", format: "", codec: "", rate: "", qc: "", q: "" }; S.tab = "media"; S.project = null; localSet("tab", S.tab); render(); };
   $("#proj-media-csv").onclick = () => downloadCSV(`/api/media.csv?project=${p.id}`, `${p.name.replace(/[^\w.-]+/g, "_")}-clips-${new Date().toISOString().slice(0, 10)}.csv`);
@@ -1839,6 +1845,66 @@ function addSourceDialog(done, startDrive, opts = {}) {
     $("#as-ok").onclick = () => { close(); done({ driveId, folder: dir }); };
   };
   show();
+}
+
+// riskDialog is footage at risk across the whole library: every camera
+// original with one copy, by drive, whatever project it is in or none.
+// Project health sees only the folders a project names; this sees the
+// 3.8 TB of single-copy originals sitting on the edit drive.
+async function riskDialog() {
+  const close = () => { $("#sheet").hidden = true; $("#scrim").hidden = true; };
+  openSheet(`<div class="sheet-head"><h2>Footage at risk</h2><div class="actions"><button class="icon-btn" id="rk-close">${ICON.x}</button></div></div><div class="sheet-body">${loadingGlyph("Reading every drive…")}</div>`);
+  $("#rk-close").onclick = close;
+  let data;
+  for (let tries = 0; tries < 20; tries++) {
+    try { data = await api("/api/risk"); } catch (e) { toast(e.message, true); close(); return; }
+    if (data.ready || $("#sheet").hidden) break;
+    await new Promise((ok) => setTimeout(ok, 1500));
+  }
+  if ($("#sheet").hidden) return;
+  const ds = data.drives, total = ds.reduce((a, d) => a + d.risk.bytes, 0), unk = ds.reduce((a, d) => a + d.risk.unknownBytes, 0);
+  openSheet(`<div class="sheet-head"><h2>Footage at risk</h2><div class="sub">camera originals on one drive only, across the whole library</div><div class="actions"><button class="icon-btn" id="rk-close">${ICON.x}</button></div></div>
+    <div class="sheet-body">
+      <p class="hint" style="margin:0 0 10px">Every video, sound file and camera raw still whose checksum matches nothing on any other drive. Proxies are left out, so are copies in a partial RED clip folder and copies on drives marked “copies here don't count”. A project's health sees only the folders the project names; this sees everything.</p>
+      <div class="stat-row">
+        <div class="stat ${total ? "bad" : "ok"}"><div class="v">${bytes(total)}</div><div class="l">with one copy (${ds.reduce((a, d) => a + d.risk.files, 0).toLocaleString()} files)</div></div>
+        <div class="stat ${unk ? "warn" : "dim"}"><div class="v">${bytes(unk)}</div><div class="l">no checksum and nothing like it elsewhere (${ds.reduce((a, d) => a + d.risk.unknownFiles, 0).toLocaleString()} files)</div></div>
+        <div class="stat"><div class="v">${ds.length}</div><div class="l">drives</div></div>
+      </div>
+      ${ds.length ? ds.map((d) => `<div class="sec"><div class="sec-title"><span class="dot" style="background:${d.connected ? "var(--ok)" : "var(--muted)"};margin-right:6px"></span>${esc(d.title)}<span class="hint" style="font-weight:400;margin-left:8px">${d.risk.bytes ? `<b style="color:var(--bad)">${bytes(d.risk.bytes)}</b> with one copy` : ""}${d.risk.bytes && d.risk.unknownBytes ? " · " : ""}${d.risk.unknownBytes ? `<span style="color:var(--warn)">${bytes(d.risk.unknownBytes)}</span> unproven` : ""}${d.projects.length ? ` · in ${d.projects.map(esc).join(", ")}` : " · in no project"}${d.notBackup ? " · marked “copies here don't count”" : ""}${d.connected ? "" : " · not plugged in"}</span><span class="right"><button class="btn small" data-rk-open="${esc(d.driveId)}">Open drive</button></span></div>
+        <div class="box"><table class="list compact"><tbody>${d.risk.folders.map((f) => `<tr><td class="mono">${esc(f.path)}</td><td class="num">${f.files.toLocaleString()} files</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}</tbody></table></div></div>`).join("") : `<div class="alert ok"><b>Nothing at risk.</b> Every camera original the library knows has a copy on another drive.</div>`}
+    </div>
+    <div class="sheet-foot"><button class="btn" id="rk-cancel">Close</button></div>`);
+  $("#rk-close").onclick = $("#rk-cancel").onclick = close;
+  for (const b of document.querySelectorAll("[data-rk-open]")) b.onclick = () => openDetail(b.dataset.rkOpen);
+}
+
+// strayDialog lists a project's clips found outside its folders, by
+// clip name or camera reel, and adds a folder to the project in one
+// click.
+async function strayDialog(p) {
+  const close = () => { $("#sheet").hidden = true; $("#scrim").hidden = true; };
+  openSheet(`<div class="sheet-head"><h2>Outside the project</h2><div class="actions"><button class="icon-btn" id="st-close">${ICON.x}</button></div></div><div class="sheet-body">${loadingGlyph("Looking through every drive…")}</div>`);
+  $("#st-close").onclick = close;
+  let groups;
+  try { groups = await api(`/api/projects/${p.id}/stray`); } catch (e) { toast(e.message, true); close(); return; }
+  const total = groups.reduce((a, g) => a + g.bytes, 0);
+  openSheet(`<div class="sheet-head"><h2>Outside the project</h2><div class="sub">${esc(p.name)} · clips found by name or camera reel in folders the project doesn't list</div><div class="actions"><button class="icon-btn" id="st-close">${ICON.x}</button></div></div>
+    <div class="sheet-body">
+      <p class="hint" style="margin:0 0 10px">A clip whose name (proxy suffix aside) or camera reel matches one in the project, sitting in a folder the project doesn't cover: a shoot day that was never added, a TEMP folder on the edit drive, a copy on a loaner. Nothing here is counted by the project's health until its folder is added.</p>
+      ${groups.length ? `<div class="stat-row"><div class="stat warn"><div class="v">${bytes(total)}</div><div class="l">in ${groups.length} folder${groups.length === 1 ? "" : "s"} outside the project</div></div></div>
+      <table class="list compact" style="margin-top:12px"><thead><tr><th>Drive · folder</th><th class="num">Files</th><th class="num">Size</th><th></th></tr></thead><tbody>
+        ${groups.map((g, i) => `<tr><td><div class="name"><span class="dot" style="background:${(driveOf(g.driveId) || {}).connected ? "var(--ok)" : "var(--muted)"}"></span><span>${esc(driveTitle(g.driveId))}</span> <span class="mono">${esc(g.folder)}</span></div><small class="hint">${esc(g.sample.join(", "))}${g.files > g.sample.length ? ", …" : ""}${g.byReel ? ` · ${g.byReel} matched by reel only` : ""}</small></td><td class="num">${g.files.toLocaleString()}</td><td class="num">${bytes(g.bytes)}</td><td class="num"><button class="btn small" data-st-add="${i}">${ICON.plus}Add to project</button></td></tr>`).join("")}
+      </tbody></table>` : `<div class="alert ok"><b>Nothing outside.</b> Every clip of this project the library knows sits inside the project's folders.</div>`}
+    </div>
+    <div class="sheet-foot"><button class="btn" id="st-cancel">Close</button></div>`);
+  $("#st-close").onclick = $("#st-cancel").onclick = close;
+  for (const b of document.querySelectorAll("[data-st-add]")) b.onclick = async () => {
+    const g = groups[+b.dataset.stAdd];
+    b.disabled = true;
+    try { await api(`/api/projects/${p.id}`, { method: "PATCH", body: { add: [{ driveId: g.driveId, folder: g.folder }] } }); toast(`${g.folder} added to ${p.name}`); await loadState(); await loadProject(p.id); strayDialog(p); }
+    catch (e) { toast(e.message, true); b.disabled = false; }
+  };
 }
 
 // pullDialog takes an edit (the twenty shots of a selects reel, a
@@ -4994,6 +5060,12 @@ $("#main").onclick = async (e) => {
   }
   const openP = e.target.closest("[data-open-project]");
   if (openP) { e.stopPropagation(); S.tab = "projects"; S.project = +openP.dataset.openProject; localSet("tab", S.tab); render(); return; }
+  const hashB = e.target.closest("[data-hash]");
+  if (hashB && (S.tab === "connected" || S.tab === "logged")) {
+    e.stopPropagation(); hashB.disabled = true;
+    api(`/api/drives/${encodeURIComponent(hashB.dataset.hash)}/hash`, { method: "POST" }).then(() => { toast("Checksumming new files… (see Activity)"); loadJobs(); }).catch((err) => { toast(err.message, true); hashB.disabled = false; });
+    return;
+  }
   if (e.target.id === "sel-add") return addToProjectDialog([...S.selected].map((id) => ({ driveId: id, folder: "" })));
   if (e.target.id === "sel-new") return newProjectDialog([...S.selected].map((id) => ({ driveId: id, folder: "" })));
   if (e.target.id === "sel-all") { visibleDrives().filter(matchesQuery).forEach((d) => S.selected.add(d.id)); return render(); }

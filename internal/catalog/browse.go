@@ -239,6 +239,9 @@ func (db *DB) Backups(driveID string, min int) (*BackupSummary, error) {
 	return backupsFrom(cov, titles, min), nil
 }
 
+// Titles maps every drive id to its title.
+func (db *DB) Titles() (map[string]string, error) { return db.titles() }
+
 func (db *DB) titles() (map[string]string, error) {
 	titles := map[string]string{}
 	ds, err := db.Drives()
@@ -263,6 +266,12 @@ func (db *DB) DriveSummary(driveID string, min int) (*BackupSummary, []FolderHea
 		return nil, nil, err
 	}
 	return backupsFrom(cov, titles, min), folderHealthsFrom(cov), nil
+}
+
+// BackupsFrom summarises coverage already read, so one read of a drive
+// serves the card, the sheet and the footage-at-risk view.
+func BackupsFrom(cov []Coverage, titles map[string]string, min int) *BackupSummary {
+	return backupsFrom(cov, titles, min)
 }
 
 func backupsFrom(cov []Coverage, titles map[string]string, min int) *BackupSummary {

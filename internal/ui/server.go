@@ -78,6 +78,7 @@ type driveExtra struct {
 	topFolders []string
 	topFiles   []string
 	backups    *catalog.BackupSummary
+	risk       *catalog.RiskSummary
 }
 
 // New returns a server over the library db. lockPath is the agent lock,
@@ -297,6 +298,8 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/projects/discover", s.discover)
 	api("POST /api/projects", s.createProject)
 	api("GET /api/projects/{id}", s.projectDetail)
+	api("GET /api/projects/{id}/stray", s.stray)
+	api("GET /api/risk", s.risk)
 	api("PATCH /api/projects/{id}", s.updateProject)
 	api("DELETE /api/projects/{id}", s.deleteProject)
 	api("POST /api/projects/{id}/transfer", s.runTransfer)
@@ -495,8 +498,72 @@ func (s *Server) extraOf(d *catalog.Drive) *driveExtra {
 			}
 		}
 	}
-	e.backups, _ = s.db.Backups(d.ID, 1)
+	if cov, err := s.db.Coverage(d.ID); err == nil {
+		titles, _ := s.db.Titles()
+		e.backups = catalog.BackupsFrom(cov, titles, 1)
+		e.risk = catalog.RiskFrom(cov)
+	}
 	return e
+}
+
+// RiskView is one drive's footage at risk: camera originals with one
+// copy, wherever they sit.
+type RiskView struct {
+	DriveID   string               `json:"driveId"`
+	Title     string               `json:"title"`
+	Connected bool                 `json:"connected"`
+	NotBackup bool                 `json:"notBackup"`
+	Projects  []string             `json:"projects"`
+	Risk      *catalog.RiskSummary `json:"risk"`
+}
+
+// risk is GET /api/risk: every drive's single-copy camera originals,
+// biggest first, from the same summaries the drive cards use.
+func (s *Server) risk(w http.ResponseWriter, r *http.Request) (any, error) {
+	ds, err := s.db.Drives()
+	if err != nil {
+		return nil, err
+	}
+	ex := s.extras(ds)
+	names := map[int64]string{}
+	if ps, err := s.db.Projects(); err == nil {
+		for _, p := range ps {
+			names[p.ID] = p.Name
+		}
+	}
+	memberships, _ := s.db.DriveProjects()
+	out := []RiskView{}
+	for _, d := range ds {
+		e := ex[d.ID]
+		if e == nil || e.risk == nil || (e.risk.Files == 0 && e.risk.UnknownFiles == 0) {
+			continue
+		}
+		v := RiskView{DriveID: d.ID, Title: d.Title(), Connected: s.mountOf(d.ID) != nil, NotBackup: d.NotBackup, Projects: []string{}, Risk: e.risk}
+		for _, id := range memberships[d.ID] {
+			if n := names[id]; n != "" {
+				v.Projects = append(v.Projects, n)
+			}
+		}
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Risk.Bytes+out[i].Risk.UnknownBytes > out[j].Risk.Bytes+out[j].Risk.UnknownBytes
+	})
+	return map[string]any{"drives": out, "ready": !s.summarising()}, nil
+}
+
+// stray is GET /api/projects/{id}/stray: the project's clips found
+// outside its folders.
+func (s *Server) stray(w http.ResponseWriter, r *http.Request) (any, error) {
+	p, err := s.projectFrom(r)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := s.db.Stray(p)
+	if err != nil {
+		return nil, err
+	}
+	return groups, nil
 }
 
 func (s *Server) computeExtras(ds []*catalog.Drive, key string) map[string]*driveExtra {
