@@ -306,6 +306,25 @@ checksummed and has at least two verified copies on other drives. With
 exactly one copy everywhere it says **Backed up once · keep the card**,
 because the card is still the second copy.
 
+RED clips are read as units, not files. A camera writes a clip as a
+run of segments (`A001_C001_001.R3D`, `_002`, `_003`…), each a full
+2 or 4 GB except the last, which holds what was left; a copy that
+lost a segment, or the short last one, still checksums file by file.
+So LAM checks that the segments run from 001 with no gaps and end on
+a short one (a full segment's size is learnt from the card's other
+clips), and a clip that fails shows on the drive's card and in its
+sheet with what is missing, counts in a project's health, and stops
+Safe to format. A copy sitting in a partial clip folder is not a
+backup of the segments it happens to hold: backup counts, project
+health and Safe to format only count a drive that holds the whole
+clip. That is how a copy with 71% of its segments gone looks healthy
+to every per-file check and is caught here.
+
+A drive's rules (its sheet, **Rules for this drive**) include **Copies
+here don't count**: the edit SSD, a reel drive, anything that gets
+wiped. A copy on such a drive counts for nothing anywhere, where
+**Never put backups here** only keeps plans from copying onto it.
+
 **Safe to format?** on a card's sheet opens the one screen for that
 question: every drive holding copies with how many were read back and
 matched, every file that still lacks two verified copies and why, and
@@ -544,8 +563,13 @@ that frame, Show in Finder and a bin, and a button for the folder. The
 player is the clip's own shape, as tall as the room allows, so a 4:3 or
 a portrait clip has no black bars beside it. When a project has both a
 master and an open-matte version, a grab from either also takes the
-same frame from the other, so one click gives both stills. On the project page the
-master print's player stays put while the page refreshes behind it. A grab from a RAW clip's proxy is the proxy's
+same frame from the other, so one click gives both stills. **0** grabs a still from the keyboard, the way the camera button does.
+On the project page the master print's player stays put while the
+page refreshes behind it, and its **Convert** button opens the Convert
+tab with the master as the source. The app's player is a bare
+AVPlayerLayer, so J, K, L, a step or a seek move the picture as the
+key goes down, and the player decodes ahead after every stop so play
+starts on the frame. A grab from a RAW clip's proxy is the proxy's
 size.
 In a browser (`lumpy ui`), the page's own video element plays instead,
 with the same transport.
@@ -572,6 +596,25 @@ source drive, each clip landing under a folder named after its drive
 with its path kept, so nothing collides and the provenance is plain.
 Clips whose drive isn't plugged in wait; choose the export again when
 it is. Clips already on the destination drive are left where they are.
+Room for the whole pull is checked before the first job starts.
+
+Each clip says how many drives hold it as a camera original (proxies,
+partial RED clips and drives marked *copies here don't count* aside),
+and **Pull only clips with fewer than 2 copies** (or 3, or 4) limits
+the pull to the under-protected ones, with no hand-built list. Of two
+copies that are equally good, the plugged-in one is chosen. A plain
+list may name a clip without its extension (`A001_C007_0101XY`) or in
+Avid's tape form (`230613/048` is `230613_048.wav`), and the lines
+that named nothing (a heading, a note) are shown rather than dropped.
+The same from Terminal:
+
+```
+lumpy pull cut.fcpxml selects.edl --to /Volumes/SHUTTLE --min 2
+```
+
+lists every clip's best copy and, with `--to`, copies them there, one
+verified transfer per source drive; `--min N` takes only the clips
+with fewer than N copies, `--name` names the folder.
 
 Or don't copy at all. **Copy paths** puts one full path per line on
 the clipboard and **Save list…** writes a CSV (clip, path, drive,
@@ -610,9 +653,22 @@ it each drive before and after, with what copies in, what clears out
 and the free space left; then the copies to make (onto both the
 primary and the mirror, from whichever drive has a whole copy), sole
 copies first, and the copies that become redundant once a day's
-primary and mirror are both verified. When no drive has room to
-mirror a range, the plan says how much to buy. Nothing moves from the
-plan yet; it is the plan to look at.
+primary and mirror are both verified.
+
+The plan is also an **order of work**. Days already on both their
+drives clear first; then, round by round, any day whose copies fit the
+room its drives have at that moment is copied and its extras cleared,
+sole copies first, so no file ever has fewer copies than it has now
+and the room a clear frees serves the next copy. Each step says what
+is free on that drive afterwards. A day that fits nowhere even after
+every clear is what **buy a drive** counts, and only that. **Leave out
+of the shape** takes a drive out of the pairs (a loaner, a drive going
+back): never a primary or a mirror, still a source for copies, its
+copies cleared like any other extra. A big primary pairs with a
+smaller mirror by cutting the range to what the mirror holds (a 10 TB
+with an 8 TB holds what the 8 TB holds), counting the room each
+drive's own redundant copies give back. Nothing moves from the plan
+yet; it is the plan to look at.
 
 ### Tidy up
 
@@ -645,6 +701,27 @@ writes `_Lumpy tidy <date>.json` in the project root with every old
 and new path, and brings the library up to date. Then **Relink in
 DaVinci Resolve** points every clip in the open Resolve project at its
 new place, the same way Pull does.
+
+### Footage at risk, and clips outside a project
+
+A project's health sees only the folders the project names. **Projects
+→ Footage at risk…** sees every drive: each video, sound file and
+camera raw still whose checksum matches nothing on any other drive,
+by drive and folder, biggest first, with the projects the drive is in
+(or none), whether it is plugged in, and whether it is marked *copies
+here don't count*. Proxies are left out, so are copies in a partial
+RED clip folder. Files with no checksum and nothing like them elsewhere
+are counted apart, as unproven. It is the 3.8 TB of single-copy
+originals on the edit drive, from four projects, in one list.
+
+A project page's **Outside the project…** finds the project's clips in
+folders it doesn't list, by clip name (proxy suffix aside) or camera
+reel: a shoot day that was never added, a TEMP folder on the edit
+drive, a copy on a loaner. Each folder has **Add to project**.
+
+The Connected tab asks to checksum a plugged-in drive with few
+checksums, since without them its copies can only be matched by name
+and size and nothing about it can be proven.
 
 ### Find projects
 
