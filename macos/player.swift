@@ -5,15 +5,36 @@
 // step exactly, and nothing is decoded twice.
 
 import AVFoundation
-import AVKit
 import Cocoa
 import ImageIO
 import WebKit
 
-/// The view over the page. Clicks go to the page as play/pause, the
-/// scroll wheel goes on to the web view so the page still scrolls.
-final class PlayerView: AVPlayerView {
+/// The view over the page: a bare AVPlayerLayer in a plain view, no
+/// AVKit controller in between. AVPlayerView smooths every rate
+/// change through its own playback controller, which is the better
+/// part of half a second between a key and the picture moving; the
+/// layer alone follows the player at once. Clicks go to the page as
+/// play/pause, the scroll wheel goes on to the web view so the page
+/// still scrolls, and the view never takes the keyboard from the page.
+final class PlayerView: NSView {
     var onClick: ((Int) -> Void)?
+    let playerLayer = AVPlayerLayer()
+    var player: AVPlayer? {
+        get { playerLayer.player }
+        set { playerLayer.player = newValue }
+    }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer = CALayer()
+        layer?.backgroundColor = NSColor.black.cgColor
+        playerLayer.videoGravity = .resizeAspect
+        playerLayer.frame = bounds
+        playerLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        layer?.addSublayer(playerLayer)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func layout() { super.layout(); playerLayer.frame = bounds }
     override func mouseDown(with event: NSEvent) { onClick?(event.clickCount) }
     override func scrollWheel(with event: NSEvent) { superview?.scrollWheel(with: event) }
     override var acceptsFirstResponder: Bool { false }
@@ -53,17 +74,18 @@ final class NativePlayer {
         p.isMuted = (body["muted"] as? Bool) ?? false
         let v = PlayerView(frame: rect(body))
         v.player = p
-        v.controlsStyle = .none
-        v.videoGravity = .resizeAspect
-        v.showsFullScreenToggleButton = false
-        v.wantsLayer = true
-        v.layer?.backgroundColor = NSColor.black.cgColor
         v.onClick = { [weak self] count in self?.send("click", "\(count)") }
         web.addSubview(v)
         player = p
         view = v
-        // A tick every 1/60 s: the page draws the timecode from these.
-        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60), queue: .main) { [weak self] t in
+        // A tick a frame (60 a second at most): the page draws the
+        // timecode from these, and every one is a round trip into the
+        // web view, so no more of them than there are frames.
+        var scale: Int32 = 60
+        if let track = item.asset.tracks(withMediaType: .video).first, track.nominalFrameRate > 1 {
+            scale = Int32(min(60, max(12, ceil(track.nominalFrameRate))))
+        }
+        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: scale), queue: .main) { [weak self] t in
             self?.tick(t)
         }
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -81,6 +103,7 @@ final class NativePlayer {
             }
             let dur = CMTimeGetSeconds(item.duration)
             self.send("ready", "\(dur.isFinite ? dur : 0), \(fps), \(w), \(h), \(item.canPlayReverse)")
+            self.warm()
         }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             self?.send("ended", "")
@@ -115,6 +138,22 @@ final class NativePlayer {
         guard let p = player else { return }
         p.pause()
         tick(p.currentTime(), force: true)
+        warm()
+    }
+
+    /// Decodes ahead from where the player sits, so the next play
+    /// starts on the frame and not after a buffer fills. A ProRes
+    /// master off a spinning drive otherwise takes a beat to get going
+    /// every time the transport stops.
+    private var warming = 0
+    private func warm() {
+        guard let p = player, p.rate == 0, let item = p.currentItem, item.status == .readyToPlay else { return }
+        warming += 1
+        let n = warming
+        p.preroll(atRate: 1) { [weak self] _ in
+            guard let self = self, self.warming == n, let p = self.player, p.rate == 0 else { return }
+            self.tick(p.currentTime(), force: true)
+        }
     }
 
     func seek(to seconds: Double, fast: Bool) {
@@ -124,6 +163,7 @@ final class NativePlayer {
         p.seek(to: t, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
             guard let self = self, let p = self.player else { return }
             self.tick(p.currentTime(), force: true)
+            if !fast { self.warm() }
         }
     }
 
@@ -132,6 +172,7 @@ final class NativePlayer {
         p.pause()
         item.step(byCount: n)
         tick(p.currentTime(), force: true)
+        warm()
     }
 
     func setMuted(_ on: Bool) { player?.isMuted = on }

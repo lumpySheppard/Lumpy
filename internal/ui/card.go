@@ -35,6 +35,8 @@ type CardView struct {
 	Short   []CardShort `json:"short"`
 	Damaged int         `json:"damaged"`
 	Busy    bool        `json:"busy"`
+	// Red is the card's RED clips read as units.
+	Red catalog.RedCheck `json:"red"`
 	// Why says what stops the verdict being "safe".
 	Why []string `json:"why"`
 }
@@ -111,6 +113,11 @@ func (s *Server) cardView(d *catalog.Drive) (*CardView, error) {
 		}
 	}
 	cv.Damaged = damaged
+	files := make([]catalog.File, len(cov))
+	for i := range cov {
+		files[i] = cov[i].File
+	}
+	cv.Red = catalog.CheckRed(files)
 	for _, h := range holders {
 		cv.Holders = append(cv.Holders, *h)
 	}
@@ -130,6 +137,9 @@ func (s *Server) cardView(d *catalog.Drive) (*CardView, error) {
 	case damaged > 0:
 		cv.Verdict = "no"
 		cv.Why = append(cv.Why, fmt.Sprintf("%d file%s failed its last check here", damaged, plural(damaged)))
+	case len(cv.Red.Problems) > 0:
+		cv.Verdict = "no"
+		cv.Why = append(cv.Why, fmt.Sprintf("%d RED clip%s on this card %s not whole: a segment is missing or the end is gone; copies of a partial clip are no backup of it", len(cv.Red.Problems), plural(len(cv.Red.Problems)), map[bool]string{true: "is", false: "are"}[len(cv.Red.Problems) == 1]))
 	case unhashed > 0:
 		cv.Verdict = "no"
 		cv.Why = append(cv.Why, fmt.Sprintf("%d file%s have no checksum: Checksum new files, then check the copies", unhashed, plural(unhashed)))

@@ -123,6 +123,10 @@ type Health struct {
 	Lost        int   `json:"lost"`    // files whose every known copy is damaged
 	LostBytes   int64 `json:"lostBytes"`
 
+	// Red is the project's RED clips read as units, across its own
+	// folders: clips with a segment missing or no short last segment.
+	Red RedCheck `json:"red"`
+
 	Sources []SourceHealth `json:"sources"`
 	// Needs are the contents with fewer than Target copies, largest first.
 	Needs []*Content `json:"-"`
@@ -166,8 +170,11 @@ func (db *DB) holdersOf(src Source, add func(key, driveID, p string)) error {
 	if prefix != "" {
 		prefix += "/"
 	}
+	// A copy on a drive marked "not a backup" counts for nothing, unless
+	// it is the project's own folder being measured.
 	rows, err := db.sql.Query(`SELECT o.xxh64, o.size, o.drive_id, o.path
 		FROM files f JOIN files o ON o.xxh64 = f.xxh64 AND o.size = f.size AND o.bad_hash IS NULL
+		JOIN drives d ON d.id = o.drive_id AND (d.not_backup = 0 OR o.drive_id = f.drive_id)
 		WHERE f.drive_id = ? AND f.path >= ? AND f.path < ? AND f.xxh64 IS NOT NULL`, src.DriveID, prefix, prefix+"\U0010FFFF")
 	if err != nil {
 		return err
@@ -246,6 +253,68 @@ func (db *DB) ProjectHealth(sources []Source, target int) (*Health, error) {
 			}
 		}); err != nil {
 			return nil, err
+		}
+	}
+
+	// A RED segment is backed up only where the whole clip is: a holder
+	// drive counts for a segment when its copy of the clip is whole and
+	// has every segment the project's folder has. The project's own
+	// clips are checked as units too.
+	red, err := db.redIndex()
+	if err != nil {
+		return nil, err
+	}
+	h.Red.Problems = []RedProblem{}
+	seenClip := map[string]bool{}
+	for _, c := range order {
+		if _, _, _, isRed := redClipOf(c.Name); !isRed {
+			continue
+		}
+		need := 0
+		for _, o := range c.Origins {
+			key, show, _, _ := redClipOf(o.Path)
+			info := red[o.DriveID][key]
+			if info.segments > need {
+				need = info.segments
+			}
+			ck := o.DriveID + "\x00" + key
+			if !seenClip[ck] {
+				seenClip[ck] = true
+				h.Red.Clips++
+				if !info.whole {
+					h.Red.Problems = append(h.Red.Problems, RedProblem{Path: show, Segments: info.segments, NoEnd: true})
+				}
+			}
+		}
+		kept := c.Holders[:0]
+		for _, hd := range c.Holders {
+			key, _, _, ok := redClipOf(hd.Path)
+			if info := red[hd.DriveID][key]; ok && info.whole && info.segments >= need {
+				kept = append(kept, hd)
+			}
+		}
+		c.Holders = kept
+	}
+	// The problems carry what is wrong with each clip, from the drive's
+	// own check.
+	if len(h.Red.Problems) > 0 {
+		byShow := map[string]RedProblem{}
+		for _, src := range sources {
+			files, err := db.Files(src.DriveID)
+			if err != nil {
+				return nil, err
+			}
+			for _, pr := range CheckRed(files).Problems {
+				byShow[src.DriveID+"\x00"+strings.ToLower(pr.Path)] = pr
+			}
+		}
+		for i := range h.Red.Problems {
+			for _, src := range sources {
+				if pr, ok := byShow[src.DriveID+"\x00"+strings.ToLower(h.Red.Problems[i].Path)]; ok {
+					h.Red.Problems[i] = pr
+					break
+				}
+			}
 		}
 	}
 

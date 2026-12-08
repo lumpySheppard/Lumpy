@@ -221,6 +221,7 @@ func Open(path string) (*DB, error) {
 		`project_sources ADD COLUMN route TEXT NOT NULL DEFAULT ''`,
 		`projects ADD COLUMN cards TEXT NOT NULL DEFAULT ''`,
 		`drives ADD COLUMN let_sleep INTEGER NOT NULL DEFAULT 0`,
+		`drives ADD COLUMN not_backup INTEGER NOT NULL DEFAULT 0`,
 	} {
 		s.Exec(`ALTER TABLE ` + col)
 	}
@@ -316,6 +317,10 @@ type Labels struct {
 	NoBackups bool `json:"noBackups"`
 	// LetSleep leaves this drive out of keep-awake: it may spin down.
 	LetSleep bool `json:"letSleep"`
+	// NotBackup means a copy on this drive counts for nothing: the edit
+	// SSD, a reel drive, a drive that gets wiped. Backup counts, project
+	// health and Safe to format look past it.
+	NotBackup bool `json:"notBackup"`
 	// Icon overrides the picture the card shows: "" (from what macOS
 	// says about the drive), hdd, ssd, card or raid.
 	Icon string `json:"icon"`
@@ -345,7 +350,7 @@ func nullTime(t time.Time) any {
 
 const driveCols = `d.id, d.name, d.size, d.fstype, d.first_seen, d.last_seen, d.last_mount,
 	d.last_scan, d.last_verify, d.last_verify_ok, d.verify_requested,
-	d.free, d.nickname, d.client, d.project, d.contact, d.notes, d.color, d.never_log, d.no_backups, d.let_sleep,
+	d.free, d.nickname, d.client, d.project, d.contact, d.notes, d.color, d.never_log, d.no_backups, d.let_sleep, d.not_backup,
 	d.solid_state, d.bus, d.icon,
 	d.files, d.bytes, d.hashed, d.damaged, d.health`
 
@@ -356,7 +361,7 @@ func scanDrive(row interface{ Scan(...any) error }) (*Drive, error) {
 	var health string
 	if err := row.Scan(&d.ID, &d.Name, &d.Size, &d.FSType, &first, &last, &d.LastMount,
 		&scanAt, &verAt, &verOK, &req,
-		&d.Free, &d.Nickname, &d.Client, &d.Project, &d.Contact, &d.Notes, &d.Color, &d.NeverLog, &d.NoBackups, &d.LetSleep,
+		&d.Free, &d.Nickname, &d.Client, &d.Project, &d.Contact, &d.Notes, &d.Color, &d.NeverLog, &d.NoBackups, &d.LetSleep, &d.NotBackup,
 		&d.SolidState, &d.Bus, &d.Icon,
 		&d.Files, &d.Bytes, &d.Hashed, &d.Damaged, &health); err != nil {
 		return nil, err
@@ -809,15 +814,21 @@ func (db *DB) Coverage(driveID string) ([]Coverage, error) {
 		}
 		return rows.Err()
 	}
+	// A drive marked "not a backup" is left out: a copy there counts
+	// for nothing.
 	const cols = `SELECT o.drive_id, COALESCE(NULLIF(d.nickname, ''), d.name), o.path, o.size, COALESCE(o.xxh64, ''), o.verified_at IS NOT NULL FROM files f `
 	if err := collect(cols+`JOIN files o ON o.xxh64 = f.xxh64 AND o.size = f.size AND o.drive_id != f.drive_id AND o.bad_hash IS NULL
-		JOIN drives d ON d.id = o.drive_id WHERE f.drive_id = ? AND f.xxh64 IS NOT NULL`,
+		JOIN drives d ON d.id = o.drive_id AND d.not_backup = 0 WHERE f.drive_id = ? AND f.xxh64 IS NOT NULL`,
 		func(c Copy, hash string, size int64) string { return hash + fmt.Sprint(size) }, byHash); err != nil {
 		return nil, err
 	}
 	if err := collect(cols+`JOIN files o ON o.name = f.name AND o.size = f.size AND o.drive_id != f.drive_id AND o.bad_hash IS NULL
-		JOIN drives d ON d.id = o.drive_id WHERE f.drive_id = ? AND f.xxh64 IS NULL`,
+		JOIN drives d ON d.id = o.drive_id AND d.not_backup = 0 WHERE f.drive_id = ? AND f.xxh64 IS NULL`,
 		func(c Copy, hash string, size int64) string { return baseName(c.Path) + "\x00" + fmt.Sprint(size) }, byName); err != nil {
+		return nil, err
+	}
+	red, err := db.redIndex()
+	if err != nil {
 		return nil, err
 	}
 	out := make([]Coverage, len(files))
@@ -828,8 +839,24 @@ func (db *DB) Coverage(driveID string) ([]Coverage, error) {
 		} else {
 			out[i].Likely = byName[baseName(f.Path)+"\x00"+fmt.Sprint(f.Size)]
 		}
+		// A RED segment is backed up only where the whole clip is.
+		if _, _, _, isRed := redClipOf(f.Path); isRed {
+			out[i].Copies = redFilter(red, driveID, f.Path, out[i].Copies)
+			out[i].Likely = redFilter(red, driveID, f.Path, out[i].Likely)
+		}
 	}
 	return out, nil
+}
+
+// redFilter keeps the copies that sit in a whole clip folder.
+func redFilter(idx map[string]map[string]redInfo, driveID, p string, cs []Copy) []Copy {
+	var out []Copy
+	for _, c := range cs {
+		if redCovers(idx, driveID, p, c.DriveID, c.Path) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // Match is a file found by name.

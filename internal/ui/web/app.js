@@ -342,9 +342,25 @@ function healthBox(d, hist) {
   </dl>${healthChart(hist || [])}`;
 }
 
+// redAlert lists the RED clips that are not whole: a segment missing
+// from the run, or a full last segment where a short one should end
+// the clip.
+function redAlert(r, connected) {
+  if (!r || !r.problems || !r.problems.length) return r && r.clips ? `<p class="hint" style="margin:0 0 10px;color:var(--muted)">${r.clips.toLocaleString()} RED clip${r.clips === 1 ? "" : "s"}, every one whole: segments run from 001 with no gaps and end on a short one.</p>` : "";
+  const n = r.problems.length;
+  return `<div class="alert bad" style="margin-bottom:12px"><b>${n} of ${r.clips.toLocaleString()} RED clip${r.clips === 1 ? " is" : "s are"} incomplete.</b> Each file checksums fine; the clip as a unit is not whole. A copy of a partial clip is not a backup of it.${connected ? " Copy the clip again from a drive where it is whole." : ""}
+    <div class="problems" style="margin-top:8px">${r.problems.map((p) => `<div>${esc(p.path)} <span class="hint">· ${p.segments} segment${p.segments === 1 ? "" : "s"}${p.missing && p.missing.length ? `, missing ${p.missing.map((n) => String(n).padStart(3, "0")).join(", ")}` : ""}${p.noEnd ? ", last segment is a full one: the end is missing" : ""}</span></div>`).join("")}</div></div>`;
+}
+function redBadge(d) {
+  const r = d.backups && d.backups.red;
+  if (!r || !r.problems || !r.problems.length) return "";
+  const n = r.problems.length;
+  return `<span class="badge bad" title="${esc(r.problems.slice(0, 8).map((p) => p.path.split("/").pop() + (p.missing && p.missing.length ? ` · missing ${p.missing.join(", ")}` : " · no end")).join("\n"))}${n > 8 ? "\n…" : ""}">${ICON.warn}${n} RED clip${n === 1 ? "" : "s"} incomplete</span>`;
+}
 function backupBadge(d) {
   const b = d.backups;
   if (d.damaged) return `<span class="badge bad">${ICON.warn}${d.damaged} damaged</span>`;
+  const red = redBadge(d); if (red) return red;
   if (!b || !d.files) return "";
   const fmt = safeToFormat(d);
   if (fmt === "safe") return `<span class="badge ok strong" title="Every file on this card has at least two verified copies on other drives">${ICON.check}Safe to format · ${b.minCopies}× elsewhere</span>`;
@@ -850,6 +866,7 @@ async function openDetail(id, refresh, focusLabels) {
       <div class="sec"><div class="sec-title">${ICON.shield}Rules for this drive</div>
         <div class="box rules">
           <label class="switch row"><span>Never put backups here<small>Project plans won't copy onto it: camera cards that get wiped, loaners, the edit SSD.</small></span><input type="checkbox" id="no-backups" ${l.noBackups ? "checked" : ""}></label>
+          <label class="switch row"><span>Copies here don't count<small>Not a backup: the edit SSD, a reel drive, anything that gets wiped. Backup counts, project health and Safe to format look past it.</small></span><input type="checkbox" id="not-backup" ${l.notBackup ? "checked" : ""}></label>
           <label class="switch row"><span>Never log this drive<small>LAM leaves it alone when it's plugged in: no scan, no check, no card.</small></span><input type="checkbox" id="never-log" ${l.neverLog ? "checked" : ""}></label>
           ${!d.solidState && !["ssd", "card"].includes(l.icon || "") ? `<label class="switch row"><span>Let it spin down<small>Left out of Keep drives awake (Settings). ${S.state.awake && S.state.awake.on ? (S.state.awake.drives.includes(d.id) ? "Kept awake now." : l.letSleep ? "" : d.connected ? "Not touched yet." : "") : "Keep drives awake is off."}</small></span><input type="checkbox" id="let-sleep" ${l.letSleep ? "checked" : ""}></label>` : ""}
         </div></div>
@@ -885,6 +902,7 @@ async function openDetail(id, refresh, focusLabels) {
         ${isCard(d) ? `<div class="go-row" style="margin-bottom:12px"><button class="btn ${safeToFormat(d) === "safe" ? "primary" : ""}" id="card-check">${ICON.shield}Safe to format?</button><span class="note">Every file, every copy, one answer; and the erase button when it is.</span></div>` : ""}
         ${safeToFormat(d) === "safe" ? `<div class="alert ok" style="margin-bottom:12px"><b>Safe to format.</b> Every file on this card has at least ${b.minCopies} verified copies on other drives${holders.length ? ": " + holders.map(([t]) => esc(t)).join(", ") : ""}.</div>`
           : safeToFormat(d) === "once" ? `<div class="alert warn" style="margin-bottom:12px"><b>Backed up once.</b> Every file has one verified copy elsewhere, so this card is still the second copy. Make another before formatting it.</div>` : ""}
+        ${redAlert(b.red, d.connected)}
         ${backupBar(b.enoughBytes + b.shortBytes, b.bytes, b.unknownBytes, b.likelyBytes, { size: "big" })}
         <div class="stat-row" style="margin-top:12px">
           <div class="stat ${missing ? "bad" : b.minCopies > 0 ? "ok" : ""}"><div class="v">${b.minCopies < 0 ? "—" : missing ? missing.toLocaleString() : b.minCopies + "×"}</div><div class="l">${b.minCopies < 0 ? "no checksums yet" : missing ? "files not backed up" : "fewest copies elsewhere"}</div></div>
@@ -936,6 +954,7 @@ function wireDetail(d) {
   $("#close").onclick = closeSheet;
   $("#never-log").onchange = (e) => save({ neverLog: e.target.checked });
   $("#no-backups").onchange = (e) => save({ noBackups: e.target.checked });
+  $("#not-backup").onchange = (e) => save({ notBackup: e.target.checked });
   if ($("#let-sleep")) $("#let-sleep").onchange = (e) => save({ letSleep: e.target.checked });
   for (const el of document.querySelectorAll("[data-project]")) el.onchange = async () => {
     try { await api(`/api/projects/${el.dataset.project}`, { method: "PATCH", body: el.checked ? { add: [{ driveId: d.id, folder: "" }] } : { remove: [{ driveId: d.id, folder: "" }] } }); loadState(); }
@@ -1161,7 +1180,9 @@ function renderProjectPage() {
           ${h.likelyBytes ? `<div class="stat warn" title="No checksum yet, but a file with the same name and size is on enough drives. Checksum to prove it."><div class="v">${bytes(h.likelyBytes)}</div><div class="l">probably backed up, by name (${h.likely.toLocaleString()} files)</div></div>` : ""}
           <div class="stat ${h.unknownBytes ? "warn" : "dim"}"><div class="v">${bytes(h.unknownBytes)}</div><div class="l">no checksum yet (${h.unknown.toLocaleString()} files)</div></div>
           <div class="stat ${h.damaged || h.lost ? "bad" : "dim"}"><div class="v">${h.damaged}</div><div class="l">damaged copies${h.lost ? ` · ${h.lost} with no good copy left` : ""}</div></div>
+          ${h.red && h.red.clips ? `<div class="stat ${h.red.problems.length ? "bad" : "ok"}" title="RED clips read as units: segments from 001 with no gaps, ending on a short one. A copy of a partial clip does not count as a backup."><div class="v">${h.red.problems.length}</div><div class="l">of ${h.red.clips.toLocaleString()} RED clips incomplete</div></div>` : ""}
         </div>
+        ${h.red && h.red.problems && h.red.problems.length ? `<div class="problems" style="margin-top:10px">${h.red.problems.map((p) => `<div>${esc(p.path)} <span class="hint">· ${p.segments} segment${p.segments === 1 ? "" : "s"}${p.missing && p.missing.length ? `, missing ${p.missing.map((n) => String(n).padStart(3, "0")).join(", ")}` : ""}${p.noEnd ? ", the end is missing" : ""}</span></div>`).join("")}</div>` : ""}
       </section>
 
       <section class="panel">
@@ -1452,7 +1473,7 @@ function masterSection(data) {
       ${ms.length > 1 ? `<label class="select"><select class="plain" id="master-pick">${ms.map((x, j) => `<option value="${j}" ${j === i ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>` : ""}
       ${m.matte ? `<div class="seg" id="master-seg"><button data-matte="0" class="${matte ? "" : "on"}">Master</button><button data-matte="1" class="${matte ? "on" : ""}">Open matte</button></div>` : ""}
       <span class="hint">${esc(cur.name)} · ${esc(m.drive)}${md.width ? ` · ${md.width}×${md.height}` : ""}${md.durationMs ? ` · ${esc(dur(md.durationMs))}` : ""}${m.final ? "" : ' · <span class="warn">not in OUTPUT</span>'}</span>
-      <div class="right">${native && m.connected ? `<button class="btn small" id="master-reveal">${ICON.reveal}Show in Finder</button>` : ""}<button class="btn small" id="master-open">${ICON.film}Details</button></div></div>
+      <div class="right">${m.connected ? `<button class="btn small" id="master-convert" title="Open the Convert tab with this file as the source">${ICON.wand}Convert</button>` : ""}${native && m.connected ? `<button class="btn small" id="master-reveal">${ICON.reveal}Show in Finder</button>` : ""}<button class="btn small" id="master-open">${ICON.film}Details</button></div></div>
     ${m.connected ? `<div class="preview">${playerHTML(stream, md, m.connected && driveOf(cur.driveId) ? driveOf(cur.driveId).mount + "/" + cur.path : "", { driveId: cur.driveId, path: cur.path })}</div>` : `<div class="preview"><div class="no-preview">${ICON.film}<span>Plug in ${esc(m.drive)} to play it</span></div></div>`}</section>`;
 }
 // masterKey names the file the master section shows, so a refresh can
@@ -1480,6 +1501,7 @@ function wireMaster(data, kept) {
   const pick = $("#master-pick"); if (pick) pick.onchange = () => { S.masterIdx = +pick.value; S.masterMatte = false; render(); };
   for (const b of document.querySelectorAll("#master-seg button")) b.onclick = () => { S.masterMatte = b.dataset.matte === "1"; render(); };
   const rv = $("#master-reveal"); if (rv) rv.onclick = () => { const d = driveOf(cur.driveId); if (d) nativeCall("reveal", { path: d.mount + "/" + cur.path }); };
+  const cv = $("#master-convert"); if (cv) cv.onclick = () => { const d = driveOf(cur.driveId); if (!d || !d.mount) return; convertAddSource(d.mount + "/" + cur.path); S.tab = "convert"; S.project = null; localSet("tab", S.tab); render(); };
   $("#master-open").onclick = () => openFile(cur.driveId, cur.path, "project");
 }
 function wireProjectPage(p, kept) {
@@ -2346,6 +2368,7 @@ async function renderConvert() {
           ${x.link ? (x.info && x.info.thumbnail ? `<img class="cv-thumb" src="${esc(x.info.thumbnail)}" alt="">` : `<span class="cv-ico">${ICON.globe}</span>`) : `<span class="cv-ico">${isImageName(x.name) ? ICON.image || ICON.film : ICON.film}</span>`}
           <div class="cv-meta"><b>${esc(x.info && x.info.title ? x.info.title : x.name)}</b><small>${srcMeta(x)}</small></div>
           <button class="icon-btn" data-cv-drop="${i}" title="Remove">${ICON.x}</button></div>`).join("") : `<div class="cv-empty">${ICON.film}<span>No sources yet. Add files, or paste a link.</span></div>`}</div>
+        ${(() => { const pf = convertProjectFiles(); if (!pf || !pf.total) return ""; return `<div class="cv-ready"><span class="cv-ready-title">${ICON.clapper}${esc(pf.project.name)}</span>${pf.files.length ? pf.files.map((f) => `<button class="chip" data-cv-ready="${esc(f.path)}" title="${esc(f.path)}">${ICON.plus}<b>${esc(f.label)}</b> ${esc(f.name)}${f.meta && f.meta.width ? ` <small>${f.meta.width}×${f.meta.height}</small>` : ""}</button>`).join("") + (pf.files.length > 1 ? `<button class="chip" id="cv-ready-all">${ICON.plus}All ${pf.files.length}</button>` : "") : `<span class="hint">master print in the list</span>`}</div>`; })()}
         <div class="cv-add">
           ${native ? `<button class="btn" id="cv-pick">${ICON.folder}Add files…</button>` : ""}
           <button class="btn" id="cv-project" title="Every video in one of a project's folders, such as 09_OUTPUT/Final">${ICON.film}From a project…</button>
@@ -2454,16 +2477,39 @@ function srcMeta(x) {
   return esc(x.src) + " · " + esc(bits.join(" · "));
 }
 function isImageName(n) { return /\.(jpe?g|png|webp|tiff?|heic|bmp|gif|dng)$/i.test(n || ""); }
+// convertAddSource puts a file in the Convert tab's list and reads it
+// for the size estimate. Quiet when it is there already.
+function convertAddSource(p, quiet) {
+  const c = S.convert;
+  p = (p || "").trim(); if (!p) return false;
+  if (c.sources.some((x) => x.src === p)) { if (!quiet) toast("Already in the list"); return false; }
+  const row = { src: p, name: p.split("/").pop(), link: false };
+  c.sources.push(row);
+  if (!isImageName(row.name)) api("/api/convert/probe-file", { method: "POST", body: { path: p } }).then((info) => { row.info = info; if (S.tab === "convert") renderConvert(); }).catch(() => {});
+  return true;
+}
+// convertProjectFiles is what the last opened project has ready for
+// Convert without a search: its master prints and their open mattes,
+// on plugged-in drives, that aren't in the list yet.
+function convertProjectFiles() {
+  const data = S.projectData;
+  if (!data || !data.project) return null;
+  const c = S.convert, out = [];
+  for (const m of data.masters || []) {
+    const d = driveOf(m.driveId);
+    if (d && d.connected && d.mount) out.push({ label: "Master print", name: m.name, path: d.mount + "/" + m.path, meta: m.media });
+    if (m.matte) { const md = driveOf(m.matte.driveId); if (md && md.connected && md.mount) out.push({ label: "Open matte", name: m.matte.name, path: md.mount + "/" + m.matte.path }); }
+  }
+  const seen = new Set();
+  const files = out.filter((f) => !seen.has(f.path) && seen.add(f.path) && !c.sources.some((x) => x.src === f.path));
+  return { project: data.project, files, total: seen.size };
+}
 function wireConvert() {
   const c = S.convert;
   const keep = () => { c.path = $("#cv-path") ? $("#cv-path").value : c.path; c.link = $("#cv-link") ? $("#cv-link").value : c.link; };
-  const addFile = (p) => {
-    p = p.trim(); if (!p) return;
-    if (c.sources.some((x) => x.src === p)) { toast("Already in the list"); return; }
-    const row = { src: p, name: p.split("/").pop(), link: false };
-    c.sources.push(row);
-    if (!isImageName(row.name)) api("/api/convert/probe-file", { method: "POST", body: { path: p } }).then((info) => { row.info = info; if (S.tab === "convert") renderConvert(); }).catch(() => {});
-  };
+  const addFile = (p) => convertAddSource(p);
+  for (const b of document.querySelectorAll("[data-cv-ready]")) b.onclick = () => { keep(); if (convertAddSource(b.dataset.cvReady)) renderConvert(); };
+  const all = $("#cv-ready-all"); if (all) all.onclick = () => { keep(); const pf = convertProjectFiles(); let n = 0; for (const f of (pf ? pf.files : [])) if (convertAddSource(f.path, true)) n++; renderConvert(); if (n) toast(`${n} file${n === 1 ? "" : "s"} added`); };
   const proj = $("#cv-project"); if (proj) proj.onclick = () => { keep(); convertFromProject(addFile); };
   const pick = $("#cv-pick"); if (pick) pick.onclick = async () => {
     keep();
@@ -2862,7 +2908,7 @@ function playerHTML(stream, m, file, clip) {
       <span class="tc dur" id="pl-dur">${m && m.durationMs ? esc(dur(m.durationMs)) : "—"}</span>
       <span class="speed" id="pl-speed" title="Speed ([ and ])">1×</span>
       <button class="icon-btn" data-pl="mute" title="Mute (M)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6"/></svg></button>
-      ${clip ? `<button class="icon-btn" data-pl="grab" title="Grab a still of this frame, full size">${ICON.camera}</button><button class="btn small fmt-btn" data-pl="fmt" title="What the camera writes: PNG is lossless, JPEG is a fraction of the size and much quicker. Click to switch; the quality is in Settings → Clips">${stillFormat() === "jpeg" ? "JPG" : "PNG"}</button><button class="btn small stills-btn" data-pl="stills" title="Stills grabbed from this clip" hidden>Stills <b>0</b></button>` : ""}
+      ${clip ? `<button class="icon-btn" data-pl="grab" title="Grab a still of this frame, full size (0)">${ICON.camera}</button><button class="btn small fmt-btn" data-pl="fmt" title="What the camera writes: PNG is lossless, JPEG is a fraction of the size and much quicker. Click to switch; the quality is in Settings → Clips">${stillFormat() === "jpeg" ? "JPG" : "PNG"}</button><button class="btn small stills-btn" data-pl="stills" title="Stills grabbed from this clip" hidden>Stills <b>0</b></button>` : ""}
       ${native && file ? `<button class="icon-btn" data-pl="qt" title="Open in QuickTime Player">${ICON.clapper}</button>` : ""}
       <button class="icon-btn" data-pl="full" title="Fill the screen (F)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     </div><div class="stills" id="pl-stills" hidden></div></div>`;
@@ -3046,6 +3092,7 @@ function wirePlayer(m) {
     else if (k === "[") setSpeed(speed / 2);
     else if (k === "]") setSpeed(speed * 2);
     else if (k === "m") mute();
+    else if (k === "0") { const g = box.querySelector("[data-pl=grab]"); if (!g || g.disabled) return; g.click(); }
     else if (k === "f") B.fullscreen(box);
     else if (k === "escape" && box.classList.contains("fill")) B.fullscreen(box);
     else return;

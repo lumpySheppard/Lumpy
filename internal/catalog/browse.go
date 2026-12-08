@@ -8,9 +8,9 @@ import (
 // SetLabels replaces a drive's labels.
 func (db *DB) SetLabels(id string, l Labels) error {
 	_, err := db.sql.Exec(`UPDATE drives SET nickname = ?, client = ?, project = ?, contact = ?,
-		notes = ?, color = ?, never_log = ?, no_backups = ?, let_sleep = ?, icon = ? WHERE id = ?`,
+		notes = ?, color = ?, never_log = ?, no_backups = ?, let_sleep = ?, icon = ?, not_backup = ? WHERE id = ?`,
 		strings.TrimSpace(l.Nickname), strings.TrimSpace(l.Client), strings.TrimSpace(l.Project),
-		strings.TrimSpace(l.Contact), strings.TrimSpace(l.Notes), l.Color, l.NeverLog, l.NoBackups, l.LetSleep, l.Icon, id)
+		strings.TrimSpace(l.Contact), strings.TrimSpace(l.Notes), l.Color, l.NeverLog, l.NoBackups, l.LetSleep, l.Icon, l.NotBackup, id)
 	return err
 }
 
@@ -220,6 +220,10 @@ type BackupSummary struct {
 	MinCopies int            `json:"minCopies"`
 	Holders   map[string]int `json:"holders"`  // drive title -> files it holds copies of
 	Problems  []string       `json:"problems"` // paths that are short, missing or damaged (first 200)
+	// Red is the drive's RED clips read as units: a clip with a segment
+	// missing, or no short last segment, is not whole however its files
+	// checksum.
+	Red RedCheck `json:"red"`
 }
 
 // Backups summarises Coverage for a drive.
@@ -263,6 +267,11 @@ func (db *DB) DriveSummary(driveID string, min int) (*BackupSummary, []FolderHea
 
 func backupsFrom(cov []Coverage, titles map[string]string, min int) *BackupSummary {
 	s := &BackupSummary{Files: len(cov), Min: min, MinCopies: -1, Holders: map[string]int{}}
+	files := make([]File, len(cov))
+	for i := range cov {
+		files[i] = cov[i].File
+	}
+	s.Red = CheckRed(files)
 	for _, c := range cov {
 		bad := false
 		s.Bytes += c.Size
