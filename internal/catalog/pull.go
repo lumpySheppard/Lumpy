@@ -22,7 +22,13 @@ type PullHit struct {
 	Bytes   int64  `json:"bytes"`
 	Files   int    `json:"files"`
 	Proxy   bool   `json:"proxy"` // a proxy by name or folder: not what a pull wants
-	Score   int    `json:"-"`
+	// Partial is a RED clip folder with a segment missing or no end:
+	// not a copy of the clip.
+	Partial bool `json:"partial,omitempty"`
+	// NoCount is a copy on a drive marked "copies here don't count".
+	NoCount   bool `json:"noCount,omitempty"`
+	Connected bool `json:"connected"`
+	Score     int  `json:"-"`
 }
 
 // PullRef is one clip the edit refers to and everywhere it was found,
@@ -30,6 +36,9 @@ type PullHit struct {
 type PullRef struct {
 	Name string    `json:"name"`
 	Hits []PullHit `json:"hits"`
+	// Copies is how many drives hold the clip as a camera original (not
+	// a proxy, not a partial clip, not a drive that doesn't count).
+	Copies int `json:"copies"`
 }
 
 // PullDrive sums what one drive holds of the edit.
@@ -70,8 +79,10 @@ func proxyish(p string) bool {
 	return proxySuffix.ReplaceAllString(stem, "") != stem
 }
 
-// Pull matches refs against every drive in the library.
-func (db *DB) Pull(refs []ArchiveRef) (*PullReport, error) {
+// Pull matches refs against every drive in the library. connected
+// says which drives are plugged in now: of two copies that are
+// equally good, the plugged-in one comes first.
+func (db *DB) Pull(refs []ArchiveRef, connected map[string]bool) (*PullReport, error) {
 	rep := &PullReport{Missing: []string{}, Drives: []PullDrive{}}
 	type ref struct {
 		name string
@@ -109,6 +120,10 @@ func (db *DB) Pull(refs []ArchiveRef) (*PullReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	red, err := db.redIndex()
+	if err != nil {
+		return nil, err
+	}
 	for _, d := range drives {
 		files, err := db.Files(d.ID)
 		if err != nil {
@@ -121,14 +136,18 @@ func (db *DB) Pull(refs []ArchiveRef) (*PullReport, error) {
 				continue
 			}
 			key := f.Path
+			partial := false
 			if strings.EqualFold(path.Ext(f.Path), ".r3d") {
 				if dir := path.Dir(f.Path); strings.EqualFold(path.Ext(dir), ".rdc") {
 					key = dir
 				}
+				if ck, _, _, ok := redClipOf(f.Path); ok {
+					partial = !red[d.ID][ck].whole
+				}
 			}
 			it := items[key]
 			if it == nil {
-				it = &PullHit{DriveID: d.ID, Path: key, Proxy: proxyish(f.Path)}
+				it = &PullHit{DriveID: d.ID, Path: key, Proxy: proxyish(f.Path), Partial: partial, NoCount: d.NotBackup, Connected: connected[d.ID]}
 				items[key] = it
 				order = append(order, key)
 			}
@@ -149,6 +168,9 @@ func (db *DB) Pull(refs []ArchiveRef) (*PullReport, error) {
 			it.Score = rawExt[ext]
 			if !it.Proxy {
 				it.Score += 100
+			}
+			if it.Partial {
+				it.Score -= 50
 			}
 			matched := map[*ref]bool{}
 			take := func(list []*ref) {
@@ -174,8 +196,17 @@ func (db *DB) Pull(refs []ArchiveRef) (*PullReport, error) {
 			if r.hits[i].Score != r.hits[j].Score {
 				return r.hits[i].Score > r.hits[j].Score
 			}
+			if r.hits[i].Connected != r.hits[j].Connected {
+				return r.hits[i].Connected
+			}
 			return r.hits[i].Bytes > r.hits[j].Bytes
 		})
+		copies := map[string]bool{}
+		for _, h := range r.hits {
+			if !h.Proxy && !h.Partial && !h.NoCount {
+				copies[h.DriveID] = true
+			}
+		}
 		if len(r.hits) == 0 {
 			rep.Missing = append(rep.Missing, r.name)
 		} else {
@@ -189,7 +220,7 @@ func (db *DB) Pull(refs []ArchiveRef) (*PullReport, error) {
 			pd.Clips++
 			pd.Bytes += b.Bytes
 		}
-		rep.Refs = append(rep.Refs, PullRef{Name: r.name, Hits: r.hits})
+		rep.Refs = append(rep.Refs, PullRef{Name: r.name, Hits: r.hits, Copies: len(copies)})
 	}
 	sort.Strings(rep.Missing)
 	for _, pd := range best {

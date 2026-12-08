@@ -59,14 +59,24 @@ func TestParse(t *testing.T) {
 		t.Errorf("bare edl: %+v", refs)
 	}
 
-	list := "File Name,Scene\nA004C002_251013_R1ZL.mov,12\nnotes about nothing\n\"C0002.MP4\"; C0003.MP4\n/Volumes/RAID/Day06/clip2.mov\nC0002.MP4\n"
-	refs, kind, err = Parse("list.csv", []byte(list))
+	list := "File Name,Scene\nA004C002_251013_R1ZL.mov,12\nnotes about nothing\n\"C0002.MP4\"; C0003.MP4\n/Volumes/RAID/Day06/clip2.mov\nC0002.MP4\nA001_C007_0101XY\n230613/048\nTuesday\n"
+	refs, kind, skipped, err := ParseReport("list.csv", []byte(list))
 	if err != nil || kind != "clip list" {
 		t.Fatalf("list: %v %q", err, kind)
 	}
-	want = []Ref{{Name: "A004C002_251013_R1ZL.mov"}, {Name: "C0002.MP4"}, {Name: "C0003.MP4"}, {Name: "clip2.mov", Path: "/Volumes/RAID/Day06/clip2.mov"}}
+	// A bare clip name and an Avid tape name are kept; a heading, a note
+	// and a plain word are reported as skipped.
+	want = []Ref{{Name: "A004C002_251013_R1ZL.mov"}, {Name: "C0002.MP4"}, {Name: "C0003.MP4"}, {Name: "clip2.mov", Path: "/Volumes/RAID/Day06/clip2.mov"}, {Name: "A001_C007_0101XY"}, {Name: "230613_048"}}
 	if !reflect.DeepEqual(refs, want) {
 		t.Errorf("list refs:\n got %+v\nwant %+v", refs, want)
+	}
+	if !reflect.DeepEqual(skipped, []string{"File Name,Scene", "notes about nothing", "Tuesday"}) {
+		t.Errorf("skipped: %q", skipped)
+	}
+	// The reel column of a bare EDL may carry tape-style names too.
+	refs, _, _ = Parse("tape.edl", []byte("TITLE: x\n001  230613/048 A     C        01:00:00:00 01:00:05:00 00:00:00:00 00:00:05:00\n"))
+	if !reflect.DeepEqual(refs, []Ref{{Name: "230613_048"}}) {
+		t.Errorf("tape edl: %+v", refs)
 	}
 
 	if _, _, err := Parse("x.xml", []byte("<html><body>no</body></html>")); err == nil {

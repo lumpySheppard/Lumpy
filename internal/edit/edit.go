@@ -27,22 +27,31 @@ type Ref struct {
 // Parse reads an export and returns the media it refers to, without
 // repeats, and what kind of file it was.
 func Parse(name string, data []byte) ([]Ref, string, error) {
+	refs, kind, _, err := ParseReport(name, data)
+	return refs, kind, err
+}
+
+// ParseReport is Parse that also says which lines of a plain list were
+// skipped: a list is typed by hand, and a name that doesn't look like
+// a clip is worth hearing about rather than silently losing.
+func ParseReport(name string, data []byte) (refs []Ref, kind string, skipped []string, err error) {
 	head := strings.ToLower(string(data[:min(len(data), 8192)]))
 	switch {
 	case strings.Contains(head, "<fcpxml"):
 		refs, err := parseFCPXML(data)
-		return dedupe(refs), "FCPXML", err
+		return dedupe(refs), "FCPXML", nil, err
 	case strings.Contains(head, "<xmeml"):
 		refs, err := parseXMEML(data)
-		return dedupe(refs), "Premiere / FCP 7 XML", err
+		return dedupe(refs), "Premiere / FCP 7 XML", nil, err
 	case strings.HasPrefix(strings.TrimSpace(head), "<"):
-		return nil, "", fmt.Errorf("%s is XML, but not FCPXML or Premiere XML", name)
+		return nil, "", nil, fmt.Errorf("%s is XML, but not FCPXML or Premiere XML", name)
 	case bytes.IndexByte(data, 0) >= 0:
-		return nil, "", fmt.Errorf("%s is not a text file: export the timeline as FCPXML, XML or EDL", name)
+		return nil, "", nil, fmt.Errorf("%s is not a text file: export the timeline as FCPXML, XML or EDL", name)
 	case isEDL(string(data)):
-		return dedupe(parseEDL(string(data))), "EDL", nil
+		return dedupe(parseEDL(string(data))), "EDL", nil, nil
 	default:
-		return dedupe(parseList(string(data))), "clip list", nil
+		refs, skipped := parseList(string(data))
+		return dedupe(refs), "clip list", skipped, nil
 	}
 }
 
@@ -236,29 +245,76 @@ func parseEDL(s string) []Ref {
 		if reel == "AX" || reel == "BL" {
 			continue // placeholders: no tape, black
 		}
-		refs = append(refs, Ref{Name: reel})
+		refs = append(refs, Ref{Name: tapeName(reel)})
 	}
 	return refs
 }
 
 var listSplit = regexp.MustCompile(`[,\t;"']+`)
 
-// parseList takes every token that looks like a media file: a name with
-// a video, audio or still extension, or a path to one.
-func parseList(s string) []Ref {
-	var refs []Ref
-	for _, line := range strings.Split(s, "\n") {
-		for _, tok := range listSplit.Split(line, -1) {
-			tok = strings.TrimSpace(tok)
-			if tok == "" || media.KindOf(tok) == media.Other || !media.Probable(tok) {
-				continue
-			}
-			if strings.Contains(tok, "/") {
-				refs = append(refs, Ref{Path: tok})
-			} else {
-				refs = append(refs, Ref{Name: tok})
-			}
+// bareClip is a clip name typed without its extension: A001_C001_0101XY,
+// C0002, 230613_048. Letters, digits, underscores, dashes and dots, at
+// least one digit, no spaces. A word of plain letters (a column
+// heading, a note) is not one.
+var bareClip = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]{2,}$`)
+
+// avidTape is a tape-style name, 230613/048: tape 230613, clip 048,
+// which Avid writes for production sound and which on disk is
+// 230613_048.wav. The part after the slash alone matches nothing, or
+// worse, something else.
+var avidTape = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_\-]*)/(\d{1,4})$`)
+
+// tapeName turns an Avid tape-style name into the clip's stem; any
+// other name comes back as it is.
+func tapeName(tok string) string {
+	if m := avidTape.FindStringSubmatch(tok); m != nil {
+		return m[1] + "_" + m[2]
+	}
+	return tok
+}
+
+func hasDigit(s string) bool {
+	for _, c := range s {
+		if c >= '0' && c <= '9' {
+			return true
 		}
 	}
-	return refs
+	return false
+}
+
+// parseList takes every token that looks like a media file: a name with
+// a video, audio or still extension, a path to one, a clip name typed
+// without its extension, or an Avid tape-style name. Lines that gave
+// nothing come back as skipped, so the person can see what was lost.
+func parseList(s string) ([]Ref, []string) {
+	var refs []Ref
+	var skipped []string
+	for _, line := range strings.Split(s, "\n") {
+		got := false
+		for _, tok := range listSplit.Split(line, -1) {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			switch {
+			case media.Probable(tok):
+				if strings.Contains(tok, "/") {
+					refs = append(refs, Ref{Path: tok})
+				} else {
+					refs = append(refs, Ref{Name: tok})
+				}
+				got = true
+			case avidTape.MatchString(tok):
+				refs = append(refs, Ref{Name: tapeName(tok)})
+				got = true
+			case bareClip.MatchString(tok) && hasDigit(tok) && !strings.Contains(tok, "/"):
+				refs = append(refs, Ref{Name: tok})
+				got = true
+			}
+		}
+		if !got && strings.TrimSpace(line) != "" {
+			skipped = append(skipped, strings.TrimSpace(line))
+		}
+	}
+	return refs, skipped
 }

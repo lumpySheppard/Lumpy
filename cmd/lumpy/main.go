@@ -66,6 +66,15 @@ Projects (a group of drives that should hold N copies of everything):
                                   that need another copy, verify them, write
                                   an MHL, and record them.
 
+Pull shots (gather the camera originals an edit uses):
+  lumpy pull EXPORT... [--to FOLDER] [--name NAME] [--min N]
+                                  Read each export (FCPXML, Premiere XML, EDL,
+                                  or a list of clip names), find every clip's
+                                  best copy across the library, and with --to
+                                  copy them there, one folder per source drive,
+                                  verified. --min N takes only the clips with
+                                  fewer than N copies as camera originals.
+
 Status page for coworkers (set up in the app under Settings):
   lumpy publish                   Write the status page now and send it
                                   wherever the settings say.
@@ -175,6 +184,7 @@ var commands = map[string]command{
 	"catalog": {0, -1, true, catalogCmd},
 	"agent":   {1, 1, false, agentCmd},
 	"project": {1, 2, true, projectCmd},
+	"pull":    {1, -1, true, pullCmd},
 	"ui":      {0, 0, true, uiCmd},
 	"publish": {0, 0, true, publishCmd},
 	"update":  {0, 2, true, updateCmd},
@@ -205,13 +215,13 @@ func run(args []string) int {
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	reportPath := fs.String("report", "", "also write the output to this file")
 	fs.StringVar(&c.name, "name", "", "folder name to create in each destination (offload)")
-	fs.IntVar(&c.min, "min", 1, "copies needed on other drives (backups)")
+	fs.IntVar(&c.min, "min", 1, "copies needed on other drives (backups); pull only clips with fewer (pull)")
 	fs.BoolVar(&c.noDB, "no-library", false, "do not record this offload in the drive library")
 	fs.BoolVar(&c.noSourceCheck, "no-source-check", false, "read the source only once (offload)")
 	fs.BoolVar(&c.verbose, "verbose", false, "print a line for every file")
 	fs.BoolVar(&c.verbose, "v", false, "print a line for every file")
 	fs.StringVar(&c.from, "from", "", "source drive (project transfer)")
-	fs.StringVar(&c.to, "to", "", "destination drive (project transfer)")
+	fs.StringVar(&c.to, "to", "", "destination drive (project transfer) or folder (pull)")
 	fs.StringVar(&c.folder, "folder", "", "folder on the destination (project transfer)")
 	fs.IntVar(&c.port, "port", 0, "port for `lumpy ui` (default: any free port)")
 	fs.BoolVar(&c.noBrowser, "no-browser", false, "do not open a browser (ui)")

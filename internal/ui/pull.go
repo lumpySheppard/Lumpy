@@ -24,6 +24,9 @@ import (
 // one folder. The analysis is kept for an hour under a token, the way
 // Archive keeps its runs, so the copy acts on what the page showed.
 
+// pullReserve is what a pull leaves free on its destination.
+const pullReserve = 2 << 30
+
 type pullRun struct {
 	report *catalog.PullReport
 	files  []string
@@ -38,9 +41,17 @@ type PullView struct {
 	Found   int                 `json:"found"`
 	Missing []string            `json:"missing"`
 	Drives  []catalog.PullDrive `json:"drives"`
+	// Skipped are lines of a plain list that named nothing LAM could
+	// look for.
+	Skipped []string `json:"skipped"`
 }
 
 func (s *Server) readExports(w http.ResponseWriter, r *http.Request) ([]catalog.ArchiveRef, []string, error) {
+	refs, labels, _, err := s.readExportsReport(w, r)
+	return refs, labels, err
+}
+
+func (s *Server) readExportsReport(w http.ResponseWriter, r *http.Request) ([]catalog.ArchiveRef, []string, []string, error) {
 	var body struct {
 		Paths   []string `json:"paths"`
 		Uploads []struct {
@@ -50,12 +61,12 @@ func (s *Server) readExports(w http.ResponseWriter, r *http.Request) ([]catalog.
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxArchiveBody)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		return nil, nil, badRequest("bad request: %v", err)
+		return nil, nil, nil, badRequest("bad request: %v", err)
 	}
 	var refs []catalog.ArchiveRef
-	var labels []string
+	var labels, skipped []string
 	add := func(name string, data []byte) error {
-		rs, kind, err := edit.Parse(name, data)
+		rs, kind, sk, err := edit.ParseReport(name, data)
 		if err != nil {
 			return err
 		}
@@ -65,42 +76,55 @@ func (s *Server) readExports(w http.ResponseWriter, r *http.Request) ([]catalog.
 		for _, x := range rs {
 			refs = append(refs, catalog.ArchiveRef{Name: x.Name, Path: x.Path})
 		}
+		skipped = append(skipped, sk...)
 		labels = append(labels, fmt.Sprintf("%s · %s · %d clip%s", name, kind, len(rs), plural(len(rs))))
 		return nil
 	}
 	for _, pth := range body.Paths {
 		st, err := os.Stat(pth)
 		if err != nil {
-			return nil, nil, badRequest("%v", err)
+			return nil, nil, nil, badRequest("%v", err)
 		}
 		if st.Size() > maxArchiveBody {
-			return nil, nil, badRequest("%s is too big to be a timeline export", filepath.Base(pth))
+			return nil, nil, nil, badRequest("%s is too big to be a timeline export", filepath.Base(pth))
 		}
 		data, err := os.ReadFile(pth)
 		if err != nil {
-			return nil, nil, badRequest("%v", err)
+			return nil, nil, nil, badRequest("%v", err)
 		}
 		if err := add(filepath.Base(pth), data); err != nil {
-			return nil, nil, badRequest("%v", err)
+			return nil, nil, nil, badRequest("%v", err)
 		}
 	}
 	for _, u := range body.Uploads {
 		if err := add(u.Name, []byte(u.Text)); err != nil {
-			return nil, nil, badRequest("%v", err)
+			return nil, nil, nil, badRequest("%v", err)
 		}
 	}
 	if len(refs) == 0 {
-		return nil, nil, badRequest("choose a timeline export: FCPXML, Premiere XML, an EDL, or a list of clip names")
+		return nil, nil, nil, badRequest("choose a timeline export: FCPXML, Premiere XML, an EDL, or a list of clip names")
 	}
-	return refs, labels, nil
+	if skipped == nil {
+		skipped = []string{}
+	}
+	return refs, labels, skipped, nil
+}
+
+// connectedIDs says which library drives are plugged in now.
+func (s *Server) connectedIDs() map[string]bool {
+	out := map[string]bool{}
+	for _, v := range s.mounted() {
+		out[v.ID] = true
+	}
+	return out
 }
 
 func (s *Server) analysePull(w http.ResponseWriter, r *http.Request) (any, error) {
-	refs, labels, err := s.readExports(w, r)
+	refs, labels, skipped, err := s.readExportsReport(w, r)
 	if err != nil {
 		return nil, err
 	}
-	rep, err := s.db.Pull(refs)
+	rep, err := s.db.Pull(refs, s.connectedIDs())
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +141,7 @@ func (s *Server) analysePull(w http.ResponseWriter, r *http.Request) (any, error
 	token := newToken()
 	s.pulls[token] = run
 	s.archMu.Unlock()
-	return PullView{Token: token, Files: labels, Refs: rep.Refs, Found: rep.Found, Missing: rep.Missing, Drives: rep.Drives}, nil
+	return PullView{Token: token, Files: labels, Refs: rep.Refs, Found: rep.Found, Missing: rep.Missing, Drives: rep.Drives, Skipped: skipped}, nil
 }
 
 // runPull copies the chosen copies into Dest/Name/<drive>/<path>, one
@@ -196,6 +220,18 @@ func (s *Server) runPull(w http.ResponseWriter, r *http.Request) (any, error) {
 		for _, f := range files {
 			byDrive[p.DriveID] = append(byDrive[p.DriveID], catalog.PlanFile{Path: f.Path, Dest: f.Path, Size: f.Size, XXH64: f.XXH64})
 		}
+	}
+	// Room for the whole pull, before any of it starts: the jobs run one
+	// after another, and the last one finding the drive full is the
+	// worst time to learn it.
+	var need int64
+	for _, files := range byDrive {
+		for _, f := range files {
+			need += f.Size
+		}
+	}
+	if free := dv.Free - pullReserve; need > free {
+		return nil, badRequest("the pull needs %s and %s has %s free (keeping %s spare): choose a bigger drive or fewer clips", job.Bytes(need), dv.Name, job.Bytes(max(0, dv.Free)), job.Bytes(pullReserve))
 	}
 	skip := body.SourceCheck != nil && !*body.SourceCheck
 	var jobs []int
