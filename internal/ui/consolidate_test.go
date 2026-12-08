@@ -91,6 +91,31 @@ func TestConsolidatePlan(t *testing.T) {
 	if plan.Sole != 100 || plan.Partial != 200 || plan.Buy != 0 {
 		t.Fatalf("totals: sole %d partial %d buy %d", plan.Sole, plan.Partial, plan.Buy)
 	}
+	// The order of work: DAY 1 is in place, so it only clears (nothing
+	// to clear); the sole DAY 3 copies before the partial DAY 2; DAY 2's
+	// half on SCRAPS is cleared last, after its copy. Nothing is stuck.
+	kinds := ""
+	for _, st := range plan.Steps {
+		kinds += st.Kind + ":" + st.Set + " "
+	}
+	if kinds != "copy:DAY 3 copy:DAY 2 clear:DAY 2 " || len(plan.Stuck) != 0 {
+		t.Fatalf("steps: %q stuck %v", kinds, plan.Stuck)
+	}
+	if plan.Steps[2].To != id["SCRAPS"] || plan.Steps[2].Bytes != 100 {
+		t.Fatalf("clear step: %+v", plan.Steps[2])
+	}
+	// Leaving MIRROR out: it can be neither primary nor mirror, so the
+	// proposal pairs MAIN with another drive and MIRROR's DAY 1 clears.
+	var ex conPlan
+	call(t, s, ts, "GET", "/api/projects/"+strconv.FormatInt(p.ID, 10)+"/consolidate?exclude="+id["MIRROR"], "", &ex)
+	if len(ex.Pairs) != 1 || ex.Pairs[0].Primary != id["MAIN"] || ex.Pairs[0].Mirror == id["MIRROR"] || ex.Pairs[0].Mirror == "" {
+		t.Fatalf("pairs without MIRROR: %+v", ex.Pairs)
+	}
+	for _, x := range ex.Sets {
+		if x.Name == "DAY 1" && (len(x.Clears) != 1 || x.Clears[0].DriveID != id["MIRROR"]) {
+			t.Fatalf("DAY 1 with MIRROR left out: %+v", x.Clears)
+		}
+	}
 	var mirror *conDrive
 	for _, d := range plan.Drives {
 		if d.ID == id["MIRROR"] {

@@ -1283,9 +1283,9 @@ async function consolidateDialog(p) {
   openSheet(`<div class="sheet-head"><div><h2>Consolidate ${esc(p.name)}</h2><div class="sub">The days in order, one primary and one mirror per range</div></div><div class="actions"><button class="icon-btn" id="cs-close">${ICON.x}</button></div></div><div class="sheet-body" id="cs-body">${loadingGlyph("Reading every copy of every file…")}</div>`);
   $("#sheet").classList.add("wide");
   $("#cs-close").onclick = closeSheet;
-  let plan, layout = null, editing = null;
+  let plan, layout = null, editing = null, exclude = [];
   const load = async () => {
-    try { plan = layout ? await api(`/api/projects/${p.id}/consolidate`, { method: "POST", body: layout }) : await api(`/api/projects/${p.id}/consolidate`); }
+    try { plan = layout || exclude.length ? await api(`/api/projects/${p.id}/consolidate`, { method: "POST", body: { pairs: layout ? layout.pairs : [], exclude } }) : await api(`/api/projects/${p.id}/consolidate`); }
     catch (e) { closeSheet(); toast(e.message, true); return false; }
     return !$("#sheet").hidden;
   };
@@ -1296,7 +1296,8 @@ async function consolidateDialog(p) {
     if (!body) return;
     const dn = (id) => { const d = plan.drives.find((x) => x.id === id); return d ? d.title : id ? driveTitle(id) : "—"; };
     const drives = plan.drives;
-    const allDrives = (S.state.drives || []).filter((d) => !d.noBackups).sort((a, b) => a.title.localeCompare(b.title));
+    const allDrives = (S.state.drives || []).filter((d) => !d.noBackups && !exclude.includes(d.id)).sort((a, b) => a.title.localeCompare(b.title));
+    const leaveOut = (S.state.drives || []).filter((d) => plan.drives.some((x) => x.id === d.id) || exclude.includes(d.id)).sort((a, b) => a.title.localeCompare(b.title));
     const pct = (f) => f >= 0.999 ? "●" : f > 0 ? Math.round(f * 100) + "%" : "";
     const cell = (st, d) => {
       const f = st.copies[d.id] || 0, role = st.primary === d.id ? "P" : st.mirror === d.id ? "M" : "";
@@ -1329,12 +1330,16 @@ async function consolidateDialog(p) {
         <span class="pill" style="${plan.partialBytes ? "color:var(--warn)" : ""}">Partly mirrored:<b>${bytes(plan.partialBytes)}</b></span>
         <span class="pill">To copy:<b>${bytes(totalCopy)}</b></span>
         <span class="pill">Redundant after:<b>${bytes(totalClear)}</b></span>
-        ${plan.buy ? `<span class="pill" style="color:var(--bad)">No room to mirror:<b>${bytes(plan.buy)}</b> · buy a drive</span>` : ""}
+        ${plan.buy ? `<span class="pill" style="color:var(--bad)">No room even after clearing:<b>${bytes(plan.buy)}</b> · buy a drive</span>` : ""}
       </div>
       ${plan.offline.length ? `<p class="hint">${plan.offline.length} drive${plan.offline.length === 1 ? "" : "s"} in this project ${plan.offline.length === 1 ? "is" : "are"} not in the library and ${plan.offline.length === 1 ? "is" : "are"} left out.</p>` : ""}
       <div class="sec"><div class="sec-title">${ICON.drive}Pairs <span class="hint" style="font-weight:400">· ${plan.proposed ? "LAM's proposal; change any of it" : "yours"}</span></div>
         <div class="box cs-pairs">${plan.pairs.map((pr, i) => `<div class="cs-pair"><span class="cs-role">${i + 1}</span>${sel(pr.primary, i, "primary")}<span class="hint">mirrored on</span>${sel(pr.mirror, i, "mirror")}<span class="hint">through</span>${i === plan.pairs.length - 1 ? `<span class="hint">the rest</span>` : thru(pr.through, i)}<button class="icon-btn" data-cs-drop="${i}" title="Remove this pair">${ICON.x}</button></div>`).join("")}
-          <div class="go-row"><button class="btn small" id="cs-add">${ICON.plus}Another pair</button><button class="btn small primary" id="cs-apply">Recalculate</button>${!plan.proposed ? `<button class="btn small" id="cs-reset">Back to LAM's proposal</button>` : ""}</div></div></div>
+          <div class="go-row"><button class="btn small" id="cs-add">${ICON.plus}Another pair</button><button class="btn small primary" id="cs-apply">Recalculate</button>${!plan.proposed ? `<button class="btn small" id="cs-reset">Back to LAM's proposal</button>` : ""}</div>
+          <div class="cs-leave"><span class="hint">Leave out of the shape:</span> ${leaveOut.map((d) => `<label class="chip ${exclude.includes(d.id) ? "on" : ""}" title="Never a primary or a mirror. Its copies still serve as sources and are cleared like any other extra."><input type="checkbox" data-cs-exclude="${esc(d.id)}" ${exclude.includes(d.id) ? "checked" : ""}>${esc(d.title)}</label>`).join("")}</div></div></div>
+      <div class="sec"><div class="sec-title">${ICON.activity}Order of work <span class="hint" style="font-weight:400">· each copy fits the room its drive has at that point; a day is cleared only once it sits on both its drives, verified</span></div>
+      ${plan.steps.length ? `<table class="list cs-steps"><thead><tr><th></th><th>Step</th><th>Day</th><th class="num">Size</th><th class="num">Free on that drive after</th></tr></thead><tbody>${plan.steps.map((st) => `<tr class="${st.kind}"><td class="num hint">${st.n}</td><td>${st.kind === "copy" ? `${ICON.copy}Copy from <b>${esc(dn(st.from))}</b> onto <b>${esc(dn(st.to))}</b>${st.files ? ` <small class="hint">${st.files.toLocaleString()} files</small>` : ""}` : `${ICON.trash}Clear from <b>${esc(dn(st.to))}</b> <small class="hint">once both copies verify</small>`}</td><td><b>${esc(st.set)}</b></td><td class="num">${bytes(st.bytes)}</td><td class="num" style="${st.freeAfter < 0 ? "color:var(--bad)" : ""}">${bytes(Math.max(0, st.freeAfter))}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">Nothing to do: every day is on its primary and its mirror, with no extras.</p>`}
+      ${plan.stuck.length ? `<div class="alert bad" style="margin-top:10px"><b>No room for ${plan.stuck.length === 1 ? "one day" : plan.stuck.length + " days"} even after every clear:</b> ${plan.stuck.map(esc).join(", ")}. Change the pairs, leave a drive out, or add a drive.</div>` : ""}</div>
       <div class="sec"><div class="sec-title">${ICON.film}Days across drives</div>
       <div class="cs-scroll"><table class="list cs-grid"><thead><tr><th>Day</th><th class="num">Shot</th><th class="num">Size</th>${drives.map((d) => `<th class="cs-dh" title="${esc(d.title)}"><span class="dot" style="background:${d.connected ? "var(--ok)" : "var(--muted)"}"></span>${esc(d.title)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div></div>
       <div class="sec"><div class="sec-title">${ICON.drive}Each drive, before and after</div>
@@ -1350,6 +1355,7 @@ async function consolidateDialog(p) {
     $("#cs-add").onclick = () => { const ps = readPairs(); const last = ps[ps.length - 1]; if (last && !last.through) last.through = plan.pairs[ps.length - 1].last || ""; ps.push({ primary: "", mirror: "", through: "" }); recalc(ps); };
     for (const b of body.querySelectorAll("[data-cs-drop]")) b.onclick = () => { const ps = readPairs(); ps.splice(+b.dataset.csDrop, 1); if (ps.length) recalc(ps); else { layout = null; load().then((ok) => ok && draw()); } };
     const reset = $("#cs-reset"); if (reset) reset.onclick = () => { layout = null; load().then((ok) => ok && draw()); };
+    for (const cb of body.querySelectorAll("[data-cs-exclude]")) cb.onchange = () => { const id = cb.dataset.csExclude; exclude = cb.checked ? [...exclude, id] : exclude.filter((x) => x !== id); layout = null; load().then((ok) => ok && draw()); };
     for (const b of body.querySelectorAll("[data-cs-rename]")) b.onclick = () => { editing = b.dataset.csRename; draw(); const inp = body.querySelector("[data-cs-name]"); if (inp) { inp.focus(); inp.select(); } };
     for (const b of body.querySelectorAll("[data-cs-cancel]")) b.onclick = () => { editing = null; draw(); };
     for (const b of body.querySelectorAll("[data-cs-save]")) b.onclick = async () => {

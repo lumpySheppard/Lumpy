@@ -86,6 +86,27 @@ type conPair struct {
 
 type conLayout struct {
 	Pairs []conPair `json:"pairs"`
+	// Exclude are drives left out of the shape: never a primary or a
+	// mirror (a loaner, a drive going back, the edit SSD). Their copies
+	// still serve as sources and are cleared like any other extra.
+	Exclude []string `json:"exclude"`
+}
+
+// A conStep is one move in the order of work: a copy of one day onto
+// its primary or mirror, or the clearing of a redundant copy once the
+// day sits on both. The steps are ordered so each copy fits the room
+// its drive has at that moment, counting the room earlier clears have
+// freed, and no file ever has fewer copies than it has now.
+type conStep struct {
+	N     int    `json:"n"`
+	Kind  string `json:"kind"` // copy, clear
+	Set   string `json:"set"`
+	From  string `json:"from,omitempty"`
+	To    string `json:"to"` // the drive copied onto, or cleared
+	Bytes int64  `json:"bytes"`
+	Files int    `json:"files,omitempty"`
+	// FreeAfter is the room left on To once this step is done.
+	FreeAfter int64 `json:"freeAfter"`
 }
 
 type conPlan struct {
@@ -99,6 +120,12 @@ type conPlan struct {
 	Offline    []string      `json:"offline"`    // drives in the project that are not logged
 	Unassigned []string      `json:"unassigned"` // days after the last pair's range
 	Proposed   bool          `json:"proposed"`   // the pairs are Lumpy's, not the user's
+	Exclude    []string      `json:"exclude"`    // drives left out of the shape
+	// Steps is the order of work. Stuck are the days whose copies fit
+	// nowhere even once every redundant copy is cleared: that is what
+	// Buy counts.
+	Steps []conStep `json:"steps"`
+	Stuck []string  `json:"stuck"`
 }
 
 // chunk is one top-level folder of the project on one drive.
@@ -132,9 +159,8 @@ func (s *Server) consolidatePlan(w http.ResponseWriter, r *http.Request) (any, e
 		if err := json.NewDecoder(r.Body).Decode(layout); err != nil {
 			return nil, badRequest("bad request: %v", err)
 		}
-		if len(layout.Pairs) == 0 {
-			layout = nil
-		}
+	} else if ex := r.URL.Query().Get("exclude"); ex != "" {
+		layout = &conLayout{Exclude: strings.Split(ex, ",")}
 	}
 	return s.buildConsolidate(p, layout)
 }
@@ -148,7 +174,16 @@ func (s *Server) buildConsolidate(p *catalog.Project, layout *conLayout) (*conPl
 	for _, d := range all {
 		drives[d.ID] = d
 	}
-	plan := &conPlan{Sets: []*conSet{}, Drives: []*conDrive{}, Pairs: []conPair{}, Transfers: []conTransfer{}, Offline: []string{}, Unassigned: []string{}}
+	plan := &conPlan{Sets: []*conSet{}, Drives: []*conDrive{}, Pairs: []conPair{}, Transfers: []conTransfer{}, Offline: []string{}, Unassigned: []string{}, Exclude: []string{}, Steps: []conStep{}, Stuck: []string{}}
+	excluded := map[string]bool{}
+	if layout != nil {
+		for _, id := range layout.Exclude {
+			if id != "" && !excluded[id] {
+				excluded[id] = true
+				plan.Exclude = append(plan.Exclude, id)
+			}
+		}
+	}
 	// Chunks: each top-level folder of each source, by content.
 	var chunks []*chunk
 	byDriveKeys := map[string]map[string]int64{} // drive -> every key of the project on it
@@ -341,7 +376,7 @@ func (s *Server) buildConsolidate(p *catalog.Project, layout *conLayout) (*conPl
 	have := func(id string, st *conSet) int64 { return int64(st.Copies[id] * float64(st.Bytes)) }
 	spare := map[string]int64{}
 	for _, d := range all {
-		if d.NoBackups {
+		if d.NoBackups || excluded[d.ID] {
 			continue
 		}
 		spare[d.ID] = free(d.ID)
@@ -356,6 +391,26 @@ func (s *Server) buildConsolidate(p *catalog.Project, layout *conLayout) (*conPl
 	// with no other part in the plan, so the shape stays one pair per
 	// range rather than a web.
 	taken := map[string]bool{}
+	// reclaim is what a drive holds of the project outside a range:
+	// copies that go once the range's days are safe elsewhere, so the
+	// room they take counts as room, a step or two later.
+	inRange := func(st *conSet, rng []*conSet) bool {
+		for _, x := range rng {
+			if x == st {
+				return true
+			}
+		}
+		return false
+	}
+	reclaim := func(id string, rng []*conSet) int64 {
+		var n int64
+		for _, st := range sets {
+			if !inRange(st, rng) {
+				n += have(id, st)
+			}
+		}
+		return n
+	}
 	bestMirror := func(prim string, rng []*conSet) (string, int64) {
 		best, bestScore, bestMiss := "", int64(-1), int64(0)
 		for _, id := range ids {
@@ -367,7 +422,7 @@ func (s *Server) buildConsolidate(p *catalog.Project, layout *conLayout) (*conPl
 				got += have(id, st)
 				miss += st.Bytes - have(id, st)
 			}
-			if miss > spare[id] {
+			if miss > spare[id]+reclaim(id, rng) {
 				continue
 			}
 			score := got
@@ -384,7 +439,7 @@ func (s *Server) buildConsolidate(p *catalog.Project, layout *conLayout) (*conPl
 	// each range on the drive that holds the most of its first day, as
 	// long as that drive has room for the rest.
 	var pairs []conPair
-	if layout != nil {
+	if layout != nil && len(layout.Pairs) > 0 {
 		for _, pr := range layout.Pairs {
 			// A mirror has to be another drive.
 			if pr.Mirror == pr.Primary {
@@ -408,21 +463,30 @@ func (s *Server) buildConsolidate(p *catalog.Project, layout *conLayout) (*conPl
 			if prim == "" {
 				break
 			}
-			room := spare[prim]
-			j := i
+			// The range: as many days as the primary has room for, counting
+			// the room its own redundant copies give back, and as many as
+			// some mirror can take (a 10 TB primary paired with an 8 TB
+			// mirror holds what the 8 TB holds).
+			j := i + 1
 			for j < len(sets) {
-				miss := sets[j].Bytes - have(prim, sets[j])
-				if j > i && miss > room {
+				var miss int64
+				for _, st := range sets[i : j+1] {
+					miss += st.Bytes - have(prim, st)
+				}
+				if miss > spare[prim]+reclaim(prim, sets[i:j+1]) {
 					break
 				}
-				room -= miss
+				if m, _ := bestMirror(prim, sets[i:j+1]); m == "" {
+					break
+				}
 				j++
 			}
-			if j == i {
-				j = i + 1
+			var missP int64
+			for _, st := range sets[i:j] {
+				missP += st.Bytes - have(prim, st)
 			}
 			taken[prim] = true
-			spare[prim] = room
+			spare[prim] -= missP
 			m, miss := bestMirror(prim, sets[i:j])
 			if m != "" {
 				taken[m] = true
@@ -482,9 +546,6 @@ func (s *Server) buildConsolidate(p *catalog.Project, layout *conLayout) (*conPl
 		}
 		for _, to := range []string{st.Primary, st.Mirror} {
 			if to == "" {
-				if st.Mirror == "" {
-					plan.Buy += st.Bytes
-				}
 				continue
 			}
 			miss := st.Bytes - have(to, st)
@@ -508,19 +569,87 @@ func (s *Server) buildConsolidate(p *catalog.Project, layout *conLayout) (*conPl
 		}
 		sort.Slice(st.Clears, func(i, j int) bool { return st.Clears[i].Bytes > st.Clears[j].Bytes })
 	}
-	// The drives, before and after.
-	involved := map[string]bool{}
-	for _, st := range sets {
-		for id := range st.Copies {
-			involved[id] = true
+	// The order of work. Days whose two copies are already in place
+	// only clear, and go first: their clears make room. Then, round by
+	// round, any day whose copies fit the room its drives have now is
+	// copied and its extras cleared, sole copies first. A day that fits
+	// nowhere even at the end is stuck: that is what to buy a drive for.
+	{
+		room := map[string]int64{}
+		for id := range involved(sets) {
+			room[id] = free(id)
 		}
-		if st.Primary != "" {
-			involved[st.Primary] = true
+		bySet := map[string][]conTransfer{}
+		for _, t := range plan.Transfers {
+			bySet[t.Set] = append(bySet[t.Set], t)
 		}
-		if st.Mirror != "" {
-			involved[st.Mirror] = true
+		rank := func(st *conSet) int {
+			switch st.Status {
+			case "sole":
+				return 0
+			case "partial":
+				return 1
+			}
+			return 2
 		}
+		var todo []*conSet
+		for _, st := range sets {
+			if st.Pair >= 0 && st.Mirror != "" {
+				todo = append(todo, st)
+			}
+		}
+		sort.SliceStable(todo, func(i, j int) bool { return rank(todo[i]) < rank(todo[j]) })
+		done := map[*conSet]bool{}
+		n := 0
+		for progress := true; progress; {
+			progress = false
+			for _, st := range todo {
+				if done[st] {
+					continue
+				}
+				need := map[string]int64{}
+				for _, t := range bySet[st.Name] {
+					need[t.To] += t.Bytes
+				}
+				fits := true
+				for id, b := range need {
+					if b > room[id] {
+						fits = false
+					}
+				}
+				if !fits {
+					continue
+				}
+				for _, t := range bySet[st.Name] {
+					room[t.To] -= t.Bytes
+					n++
+					plan.Steps = append(plan.Steps, conStep{N: n, Kind: "copy", Set: st.Name, From: t.From, To: t.To, Bytes: t.Bytes, Files: t.Files, FreeAfter: room[t.To]})
+				}
+				for _, c := range st.Clears {
+					room[c.DriveID] += c.Bytes
+					n++
+					plan.Steps = append(plan.Steps, conStep{N: n, Kind: "clear", Set: st.Name, To: c.DriveID, Bytes: c.Bytes, FreeAfter: room[c.DriveID]})
+				}
+				done[st] = true
+				progress = true
+			}
+		}
+		plan.Buy = 0
+		for _, st := range sets {
+			if st.Pair >= 0 && st.Mirror == "" {
+				plan.Buy += st.Bytes
+			}
+		}
+		for _, st := range todo {
+			if !done[st] {
+				plan.Stuck = append(plan.Stuck, st.Name)
+				plan.Buy += st.CopyB
+			}
+		}
+		sort.SliceStable(plan.Stuck, func(i, j int) bool { return natLess(plan.Stuck[i], plan.Stuck[j]) })
 	}
+	// The drives, before and after.
+	involved := involved(sets)
 	for id := range involved {
 		d := drives[id]
 		if d == nil {
@@ -551,6 +680,24 @@ func (s *Server) buildConsolidate(p *catalog.Project, layout *conLayout) (*conPl
 	}
 	sort.Slice(plan.Drives, func(i, j int) bool { return plan.Drives[i].NowBytes > plan.Drives[j].NowBytes })
 	return plan, nil
+}
+
+// involved lists every drive that holds some of the project or is a
+// primary or mirror in the plan.
+func involved(sets []*conSet) map[string]bool {
+	out := map[string]bool{}
+	for _, st := range sets {
+		for id := range st.Copies {
+			out[id] = true
+		}
+		if st.Primary != "" {
+			out[st.Primary] = true
+		}
+		if st.Mirror != "" {
+			out[st.Mirror] = true
+		}
+	}
+	return out
 }
 
 // consolidateRename is POST /api/projects/{id}/consolidate/rename

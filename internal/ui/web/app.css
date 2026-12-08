@@ -782,6 +782,12 @@ table.list.tidy td small { font-weight: 400; color: var(--muted); display: block
 .cs-role { display: inline-block; font-size: 10px; padding: 0 4px; border-radius: 4px; background: var(--accent); color: #fff; margin-right: 2px; }
 .cs-role.m { background: var(--blue, var(--power)); }
 .cs-grid .vd { margin-left: 6px; }
+.cs-leave { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.cs-leave .chip { cursor: pointer; }
+.cs-leave .chip input { margin: 0 2px 0 0; }
+.cs-leave .chip.on { border-color: var(--accent); color: var(--text); }
+.cs-steps td svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 5px; }
+.cs-steps tr.clear td { color: var(--text-2); }
 .cs-band td { background: var(--bg-2); font-size: 12px; color: var(--text-2); padding: 6px 10px; }
 .cs-name { min-width: 220px; } .cs-name .cs-pen { display: inline-grid; width: 22px; height: 20px; vertical-align: middle; margin-left: 2px; opacity: .5; } .cs-name:hover .cs-pen { opacity: 1; } .cs-name .cs-pen svg { width: 12px; height: 12px; }
 .cs-edit { display: flex; gap: 6px; align-items: center; } .cs-edit .path-input { width: 160px; }
