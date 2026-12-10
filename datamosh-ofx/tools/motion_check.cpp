@@ -78,6 +78,26 @@ int main() {
         if (!(a > 0.9f)) { std::printf("FAIL: codec motion isn't sub-pixel and coherent\n"); ++failures; }
         if (!(b < 0.5f)) { std::printf("FAIL: raw blocks unexpectedly exact (bad test)\n"); ++failures; }
     }
+    // The half-size search big pictures get: the same blocks, and the same
+    // 2.5-pixel slide found (to the half pixel it can be exact).
+    for (float variety : {0.f, 0.6f}) {
+        MotionSettings ms;
+        ms.block = 16;
+        ms.range = 16;
+        ms.variety = variety;
+        ms.seed = 3;
+        ms.codec = true;
+        const MotionField full = estimateMotion(cur, prev, ms);
+        ms.coarse = true;
+        const MotionField half = estimateMotion(cur, prev, ms);
+        const float a = agreeing(half, 0.3f);
+        const bool sameShape = half.cell == full.cell && half.cw == full.cw && half.ch == full.ch &&
+                               half.w == full.w && half.h == full.h && half.blocks.size() == full.blocks.size();
+        std::printf("half-size search, block variety %.1f: within 0.3 px of the true motion: %.0f%%, %s\n", variety,
+                    100 * a, sameShape ? "same blocks as the full-size search" : "DIFFERENT blocks");
+        if (!(a > 0.9f)) { std::printf("FAIL: half-size search lost the motion\n"); ++failures; }
+        if (variety == 0.f && !sameShape) { std::printf("FAIL: half-size search changed the block grid\n"); ++failures; }
+    }
     std::printf(failures ? "FAILED\n" : "OK\n");
     return failures ? 1 : 0;
 }

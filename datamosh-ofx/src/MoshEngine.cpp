@@ -123,6 +123,26 @@ Plane lumaOf(const ImageRef& img) {
     return p;
 }
 
+// Half-size luma straight from the picture (even width and height): the same
+// values as half(lumaOf(img)), without making the full-size luma first.
+Plane lumaHalf(const ImageRef& img) {
+    Plane p(img.w / 2, img.h / 2);
+    parallelFor((p.h + kBand - 1) / kBand, [&](int b) {
+        for (int y = b * kBand, ye = std::min(p.h, y + kBand); y < ye; ++y) {
+            const float* s0 = img.row(2 * y);
+            const float* s1 = img.row(2 * y + 1);
+            float* d = p.row(y);
+            for (int x = 0; x < p.w; ++x, s0 += 8, s1 += 8) {
+                auto luma = [](const float* s) {
+                    return std::min(std::max(0.2126f * s[0] + 0.7152f * s[1] + 0.0722f * s[2], 0.f), 2.f);
+                };
+                d[x] = 0.25f * (luma(s0) + luma(s0 + 4) + luma(s1) + luma(s1 + 4));
+            }
+        }
+    });
+    return p;
+}
+
 Plane half(const Plane& s) {
     Plane d(std::max(1, s.w / 2), std::max(1, s.h / 2));
     auto rows = [&](int ya, int yb) {
@@ -617,14 +637,15 @@ void partition(int x, int y, int s, int base, float variety, uint32_t seed, cons
 
 }  // namespace
 
-MotionField estimateMotion(const ImageRef& cur, const ImageRef& prev, const MotionSettings& s) {
+// Motion between two pictures given as luma.
+MotionField estimateOnLuma(Plane&& lumaCur, Plane&& lumaPrev, const MotionSettings& s) {
     MotionField mf;
-    if (cur.empty() || prev.empty() || prev.w != cur.w || prev.h != cur.h) return mf;
+    const struct { int w, h; } cur{lumaCur.w, lumaCur.h};
 
     const int range = std::max(1, s.range);
     std::vector<Plane> pc, pp;
-    pc.push_back(lumaOf(cur));
-    pp.push_back(lumaOf(prev));
+    pc.push_back(std::move(lumaCur));
+    pp.push_back(std::move(lumaPrev));
     for (int l = 0; l < 3 && (pc.back().w >> 1) >= 32 && (pc.back().h >> 1) >= 32; ++l) {
         pc.push_back(half(pc.back()));
         pp.push_back(half(pp.back()));
@@ -754,6 +775,35 @@ MotionField estimateMotion(const ImageRef& cur, const ImageRef& prev, const Moti
             }
     });
     return mf;
+}
+
+MotionField estimateMotion(const ImageRef& cur, const ImageRef& prev, const MotionSettings& s) {
+    if (cur.empty() || prev.empty() || prev.w != cur.w || prev.h != cur.h) return MotionField();
+    const int block = std::max(4, s.block);
+    if (s.coarse && block >= 8 && cur.w % 2 == 0 && cur.h % 2 == 0 && cur.w >= 128 && cur.h >= 128) {
+        // A big picture: find the motion on a half-size copy, with blocks and
+        // reach halved to match, then scale the answer back up. The same
+        // blocks on the picture, vectors to the half pixel instead of the
+        // quarter, for about a quarter of the work.
+        MotionSettings h = s;
+        h.coarse = false;
+        h.block = block / 2;
+        h.range = std::max(1, (s.range + 1) / 2);
+        MotionField mf = estimateOnLuma(lumaHalf(cur), lumaHalf(prev), h);
+        mf.w = cur.w;
+        mf.h = cur.h;
+        mf.cell *= 2;
+        mf.base *= 2;
+        for (float& v : mf.dx) v *= 2.f;
+        for (float& v : mf.dy) v *= 2.f;
+        for (Block& b : mf.blocks) {
+            b.x *= 2;
+            b.y *= 2;
+            b.size *= 2;
+        }
+        return mf;
+    }
+    return estimateOnLuma(lumaOf(cur), lumaOf(prev), s);
 }
 
 size_t PackedField::bytes() const {

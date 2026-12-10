@@ -91,6 +91,9 @@ struct MotionSettings {
     // picture flows. false: whole-pixel vectors, each block on its own, still
     // areas pinned: crunchier, tears into blocks.
     bool codec = true;
+    // true: on a big picture, find the motion on a half-size copy (the same
+    // blocks, vectors to the half pixel): about a quarter of the work.
+    bool coarse = false;
 };
 
 struct GlitchSettings {

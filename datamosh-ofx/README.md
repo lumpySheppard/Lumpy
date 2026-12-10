@@ -184,6 +184,36 @@ frame number the host gave it, Mosh Start, where the held frame came from
 (from the host, remembered, or missing) and how many of the other frames it
 asked for the host supplied.
 
+## 4K, and when it's slow
+
+A mosh frame is built from the one before it, so the cost is per frame and
+grows with the size of the picture. Measured in the test host on a 4-core
+machine, one step of a mosh costs about 130 ms at 1080p and about 540 ms at
+UHD (4K), of which 230 ms is the host handing over two source frames.
+Resolve's own cost for those frames comes on top.
+
+- **Parking deep in a mosh for the first time, or changing a control
+  there,** rebuilds the mosh from Mosh Start: every step, one after
+  another, before the frame shows. 48 frames in at 4K that is around 20
+  seconds, and Resolve waits for it. Playing through from before Mosh Start
+  costs one step per frame instead, and frames you have already seen come
+  back from the disk store.
+- **Work at half resolution, deliver at full.** In Resolve: Playback >
+  Timeline Proxy Resolution > Half (or Quarter). The plugin gets a half-size
+  picture and does a quarter of the work (measured: 134 ms a step instead
+  of 539); block size and search range scale with it, so the mosh looks
+  much the same. The final render runs at full resolution. It is slow, but
+  it plays straight through, so every frame costs one step.
+- **Find the look on a short mosh.** Mosh Length is how many steps a jump
+  to the end costs.
+- From 1.7, pictures bigger than HD have their motion found on a half-size
+  copy (the same blocks, vectors to the half pixel instead of the quarter).
+  The mosh itself is still built at full size.
+
+**Show Diagnostics** prints a TIME line: how long the frame took and where
+it went (frames from the host, motion, mosh, saving to disk, loading from
+it), and the size of the picture the plugin was given.
+
 ## Memory
 
 The effect remembers recent results so playing forward only costs one step

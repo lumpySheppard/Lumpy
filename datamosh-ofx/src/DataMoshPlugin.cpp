@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <chrono>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -53,7 +54,7 @@ namespace {
 // projects that already use it keep finding it.
 const char* const kPluginId = "com.lumpy.DataMosh";
 const char* const kGrouping = "Lumpy";
-const int kVersionMajor = 1, kVersionMinor = 6;
+const int kVersionMajor = 1, kVersionMinor = 7;
 
 const char* const kParamSetStart = "setStartHere";
 const char* const kParamLook = "look";
@@ -740,8 +741,22 @@ bool fetchFrame(OfxImageClipHandle clip, double t, Frame& f) {
 }
 
 // What one build did (for Show Diagnostics).
+// Milliseconds since some fixed moment, for timing the stages of a render.
+double msNow() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+struct Stopwatch {  // adds the time it was alive to `total`
+    double& total;
+    double t0;
+    explicit Stopwatch(double& t) : total(t), t0(msNow()) {}
+    ~Stopwatch() { total += msNow() - t0; }
+};
+
 struct BuildInfo {
     bool tried = false, ok = false, usedCache = false, fromDisk = false, complete = true;
+    // Where the time went, in milliseconds (for Show Diagnostics).
+    double msFetch = 0, msMotion = 0, msStep = 0, msStore = 0, msLoad = 0, msTotal = 0;
+    int w = 0, h = 0;
     int start = 0, from = 0;
     int refSource = 0;  // 0 missing, 1 from the host, 2 remembered
     int applied = 0, skipped = 0;
@@ -766,6 +781,7 @@ struct FrameCache {
     int lastSource = 0;
 
     FrameCache(OfxImageClipHandle c, Instance* i, int t, BuildInfo* bi) : clip(c), in(i), now(t), info(bi) {
+        Stopwatch sw(info->msFetch);
         fetchFrame(clip, t, cur);
     }
     const Frame* get(int t) {
@@ -784,7 +800,10 @@ struct FrameCache {
         }
         items.emplace_front(t, Frame{});
         Frame& f = items.front().second;
-        fetchFrame(clip, t, f);
+        {
+            Stopwatch sw(info->msFetch);
+            fetchFrame(clip, t, f);
+        }
         if (f.ok && cur.ok && f.fp == cur.fp) {
             // Another time, the very same picture as the frame being rendered:
             // the host didn't really fetch it (or nothing moved, and then it
@@ -854,8 +873,23 @@ void rememberFrame(Instance* in, const Params& p, int t, Frame&& real) {
 
 // The cache holds the fields packed (a fraction of the memory); what comes
 // back is the field itself, the same whether it was just worked out or not.
-mosh::MotionField motionFor(Instance* in, const Frame& cur, const Frame& prev, const mosh::MotionSettings& ms) {
-    uint64_t key = hashMix(hashMix(hashMix(hashMix(ms.codec ? 3 : 1, cur.fp), prev.fp), ms.block), ms.range);
+// Pictures bigger than HD have their motion found on a half-size copy: the
+// search is most of what a 4K frame costs, and the blocks are big enough there
+// that the half pixel is as fine as it needs to be. (ERIKSTV_COARSE=0 or 1
+// forces it off or on, for testing.)
+bool coarseMotion(int w, int h) {
+    static const int forced = [] {
+        const char* e = std::getenv("ERIKSTV_COARSE");
+        return e && *e ? (std::atoi(e) != 0 ? 1 : 0) : -1;
+    }();
+    if (forced >= 0) return forced == 1;
+    return double(w) * double(h) > 2.6e6;
+}
+
+mosh::MotionField motionFor(Instance* in, const Frame& cur, const Frame& prev, const mosh::MotionSettings& ms0) {
+    mosh::MotionSettings ms = ms0;
+    ms.coarse = coarseMotion(cur.img.w, cur.img.h);
+    uint64_t key = hashMix(hashMix(hashMix(hashMix((ms.codec ? 3 : 1) + (ms.coarse ? 4 : 0), cur.fp), prev.fp), ms.block), ms.range);
     key = hashDouble(hashMix(key, ms.seed), ms.variety);
     for (auto it = in->motion.begin(); it != in->motion.end(); ++it) {
         if (it->first == key) {
@@ -930,7 +964,10 @@ void resumeMosh(Instance* in, uint64_t key, int S, int t, FrameCache& fc, std::s
                 in->disk.reset();
             } else {
                 auto img = std::make_shared<mosh::Image>();
-                if (in->disk.load(slot, *img)) {
+                const double tl = msNow();
+                const bool loaded = in->disk.load(slot, *img);
+                info.msLoad += msNow() - tl;
+                if (loaded) {
                     state = std::move(img);
                     from = d.time;
                     complete = true;
@@ -1057,7 +1094,10 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
         info.from = from;
         for (int k = from + 1; k <= t; ++k) {
             const Frame* cur = ss.heal > 0.f ? fc.get(k) : nullptr;
-            mosh::step(*state, nullptr, nullptr, cur ? cur->img : mosh::ImageRef(), mf, ss, k, sc);
+            {
+                Stopwatch sw(info.msStep);
+                mosh::step(*state, nullptr, nullptr, cur ? cur->img : mosh::ImageRef(), mf, ss, k, sc);
+            }
             ++info.applied;
             if (gFx->abort(effect)) return false;
         }
@@ -1065,7 +1105,12 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
         real = fc.take(r ? r : fz);
         sameAsLastTime(in, key, t, state, complete, info);
         info.complete = complete;
-        storeState(in, key, base, t, real.fp, state, complete);
+        {
+            Stopwatch sw(info.msStore);
+            storeState(in, key, base, t, real.fp, state, complete);
+        }
+        info.w = state->w;
+        info.h = state->h;
         out = std::move(state);
         info.ok = true;
         return true;
@@ -1126,8 +1171,11 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
             const Frame* b = a ? fc.get(sp.b) : nullptr;
             if (a && b && a->img.w == state->w && a->img.h == state->h && b->img.w == state->w &&
                 b->img.h == state->h) {
+                const double tm = msNow();
                 const mosh::MotionField mf = motionFor(in, *a, *b, ms);
+                info.msMotion += msNow() - tm;
                 const Frame* hl = ss.heal > 0.f ? fc.get(k) : nullptr;
+                Stopwatch sw(info.msStep);
                 mosh::step(*state, a->img, b->img, hl ? hl->img : mosh::ImageRef(), mf, ss, k, sc);
                 ++info.applied;
             } else {
@@ -1141,7 +1189,12 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
     real = fc.take(r ? r : rf);
     sameAsLastTime(in, key, t, state, complete, info);
     info.complete = complete;
-    storeState(in, key, base, t, real.fp, state, complete);
+    {
+        Stopwatch sw(info.msStore);
+        storeState(in, key, base, t, real.fp, state, complete);
+    }
+    info.w = state->w;
+    info.h = state->h;
     out = std::move(state);
     info.ok = true;
     return true;
@@ -1487,6 +1540,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     Frame real;
     bool haveMosh = false;
     BuildInfo info;
+    const double renderStart = msNow();
     {
         std::lock_guard<std::mutex> g(in->lock);
         if (inMosh(p, frame) && p.v[P_MIX] > 0.0) {
@@ -1541,6 +1595,11 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         }
     });
 
+    info.msTotal = msNow() - renderStart;
+    if (std::getenv("ERIKSTV_LOG"))  // timing trace for testing outside a host
+        std::fprintf(stderr, "ETVLOG t=%d %dx%d steps=%d total=%.0f fetch=%.0f motion=%.0f mosh=%.0f save=%.0f load=%.0f\n",
+                     frame, info.w, info.h, info.applied, info.msTotal, info.msFetch, info.msMotion, info.msStep,
+                     info.msStore, info.msLoad);
     if (p.i(P_DIAG) != 0) {
         static const char* const src[] = {"MISSING", "FROM HOST", "REMEMBERED"};
         const int S = effectiveStart(p, frame);
@@ -1567,6 +1626,10 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
                             " MISSING");
             if (info.gaveCurrent)
                 lines.push_back("HOST GAVE THE CURRENT FRAME " + std::to_string(info.gaveCurrent) + " TIMES");
+            auto ms = [](double v) { return std::to_string(int(std::lround(v))); };
+            lines.push_back("TIME " + ms(info.msTotal) + " MS AT " + std::to_string(info.w) + "X" + std::to_string(info.h) +
+                            ":  FRAMES FROM HOST " + ms(info.msFetch) + "  MOTION " + ms(info.msMotion) + "  MOSH " +
+                            ms(info.msStep) + "  SAVE " + ms(info.msStore) + "  LOAD " + ms(info.msLoad));
         } else if (armsMosh(p, frame)) {
             lines.push_back("FRAME BEFORE THE MOSH (REMEMBERED AS THE HELD FRAME)");
         } else {

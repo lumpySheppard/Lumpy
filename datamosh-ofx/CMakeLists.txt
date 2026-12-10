@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(EriksTV VERSION 1.6.0 LANGUAGES CXX)
+project(EriksTV VERSION 1.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -73,6 +73,17 @@ if(NOT WIN32)
   add_test(NAME minihost_no_frame_before_start_revisit
            COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/nostart2.rgb
                    --set blockVariety=0.5 --set gStreak=0.1 --revisit)
+  # Motion found on a half-size copy (what pictures bigger than HD get),
+  # forced on here: the same picture whatever order frames render in, with
+  # fixed blocks and with mixed ones.
+  add_test(NAME minihost_half_size_motion
+           COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 384 216 ${CMAKE_BINARY_DIR}/coarse.rgb
+                   --start-here 24 --set residual=0.6)
+  add_test(NAME minihost_half_size_motion_mixed
+           COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 384 216 ${CMAKE_BINARY_DIR}/coarse2.rgb
+                   --start-here 24 --set blockVariety=0.6 --set gStreak=0.05 --revisit)
+  set_tests_properties(minihost_half_size_motion minihost_half_size_motion_mixed
+                       PROPERTIES ENVIRONMENT "ERIKSTV_COARSE=1")
   add_test(NAME minihost_drag
            COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/drag.rgb
                    --start-here 24 --set residual=0.5)
