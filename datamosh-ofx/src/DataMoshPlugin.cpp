@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -26,11 +27,13 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
 #include <sys/types.h>
+#include <unistd.h>
 #elif !defined(_WIN32)
 #include <unistd.h>
 #endif
@@ -54,7 +57,7 @@ namespace {
 // projects that already use it keep finding it.
 const char* const kPluginId = "com.lumpy.DataMosh";
 const char* const kGrouping = "Lumpy";
-const int kVersionMajor = 1, kVersionMinor = 8;
+const int kVersionMajor = 1, kVersionMinor = 9;
 
 const char* const kParamSetStart = "setStartHere";
 const char* const kParamLook = "look";
@@ -345,44 +348,57 @@ struct DiskStore {
         uint64_t fp = 0;
         bool used = false;
         bool complete = true;  // built with every frame it needed
+        bool pending = false;  // handed to the writer, not on disk yet
     };
-    FILE* f = nullptr;
-    bool failed = false;
-    int w = 0, h = 0;
-    std::vector<Slot> slots;
-    size_t next = 0;  // the oldest slot (overwritten next)
 
+    // Writing a frame takes about as long as building one (a 4K frame is
+    // 130 MB), so it happens on a thread of its own while the next frame is
+    // built. The writer holds the finished picture, shared, and nothing
+    // changes a stored picture (the mosh carries on into a new one). Every
+    // frame must reach the disk (on a host that won't hand over earlier
+    // frames, it's the only way back to one), so at most one frame waits for
+    // the writer: the next one to come waits for it to be taken.
+    DiskStore() = default;
+    DiskStore(const DiskStore&) = delete;
+    DiskStore& operator=(const DiskStore&) = delete;
     ~DiskStore() {
+        {
+            std::unique_lock<std::mutex> l(m);
+            quit = true;
+            queued.img.reset();
+            cv.notify_all();
+        }
+        if (worker.joinable()) worker.join();
         if (f) std::fclose(f);
     }
+
     size_t slotBytes() const { return size_t(w) * size_t(h) * 4 * sizeof(float); }
-    size_t bytes() const { return slots.size() * slotBytes(); }
-    // True if a complete frame for (key, time) is on disk, and the disk has
-    // room for at least `atLeast` frames.
+    size_t bytes() const {
+        std::lock_guard<std::mutex> l(m);
+        return slots.size() * slotBytes();
+    }
+    // True if a complete frame for (key, time) is on disk (written), and the
+    // disk has room for at least `atLeast` frames.
     bool holds(uint64_t key, int time, size_t budgetBytes, size_t atLeast) const {
+        std::lock_guard<std::mutex> l(m);
         if (!f || failed || slotBytes() == 0 || budgetBytes / slotBytes() < atLeast) return false;
-        return find(key, time, time, true) >= 0;
+        const int i = findLocked(key, time, time, true);
+        return i >= 0 && !slots[size_t(i)].pending;
     }
     void reset() {
-        if (f) std::fclose(f);
-        f = nullptr;
-        slots.clear();
-        next = 0;
-        w = h = 0;
+        std::unique_lock<std::mutex> l(m);
+        resetLocked(l);
     }
-    // The latest in [lo, hi], or -1.
+    // The latest in [lo, hi], or -1. (A frame still being written counts:
+    // load() waits for it.)
     int find(uint64_t key, int lo, int hi, bool completeOnly) const {
-        int best = -1;
-        for (size_t i = 0; i < slots.size(); ++i)
-            if (slots[i].used && slots[i].key == key && slots[i].time >= lo && slots[i].time <= hi &&
-                (slots[i].complete || !completeOnly) &&
-                (best < 0 || slots[i].time > slots[size_t(best)].time))
-                best = int(i);
-        return best;
+        std::lock_guard<std::mutex> l(m);
+        return findLocked(key, lo, hi, completeOnly);
     }
     // For when the held frame can't be had, so the key can't be worked out:
     // the latest frame of this mosh (same settings and Mosh Start) in [lo, hi].
     int findChain(uint64_t chain, int lo, int hi) const {
+        std::lock_guard<std::mutex> l(m);
         int best = -1;
         for (size_t i = 0; i < slots.size(); ++i) {
             if (!slots[i].used || slots[i].chain != chain || slots[i].time < lo || slots[i].time > hi) continue;
@@ -392,51 +408,163 @@ struct DiskStore {
         }
         return best;
     }
-    bool load(int slot, mosh::Image& out) {
-        if (!f || slot < 0) return false;
+    Slot slot(int i) const {
+        std::lock_guard<std::mutex> l(m);
+        return i >= 0 && size_t(i) < slots.size() ? slots[size_t(i)] : Slot{};
+    }
+    // Reads slot i (as find() gave it) into `out`, waiting if it is still
+    // being written. False if it can't be had (gone since, or a disk error).
+    bool load(int i, mosh::Image& out) {
+        std::unique_lock<std::mutex> l(m);
+        if (!f || i < 0 || size_t(i) >= slots.size()) return false;
+        const Slot want = slots[size_t(i)];
+        const uint64_t g = gen;
+        cv.wait(l, [&] {
+            return g != gen || !slots[size_t(i)].used || !slots[size_t(i)].pending;
+        });
+        const Slot& now = slots[size_t(i)];
+        if (g != gen || !now.used || now.key != want.key || now.time != want.time) return false;
         if (out.w != w || out.h != h || out.px.size() != slotBytes() / sizeof(float)) out = mosh::Image(w, h);
-        if (fseeko(f, off_t(size_t(slot) * slotBytes()), SEEK_SET) != 0 ||
-            std::fread(out.px.data(), 1, slotBytes(), f) != slotBytes()) {
+        if (!readAt(fileno(f), out.px.data(), slotBytes(), off_t(size_t(i) * slotBytes()))) {
             failed = true;
-            reset();
+            resetLocked(l);
             return false;
         }
         return true;
     }
-    void put(uint64_t key, uint64_t chain, int time, uint64_t fp, const mosh::Image& img, size_t budgetBytes,
-             bool complete) {
-        if (failed || budgetBytes == 0 || img.empty()) return;
-        if (f && (img.w != w || img.h != h)) reset();  // another size (proxy / full): start over
+    void put(uint64_t key, uint64_t chain, int time, uint64_t fp, const std::shared_ptr<const mosh::Image>& img,
+             size_t budgetBytes, bool complete) {
+        std::unique_lock<std::mutex> l(m);
+        if (failed || budgetBytes == 0 || !img || img->empty()) return;
+        if (f && (img->w != w || img->h != h)) resetLocked(l);  // another size (proxy / full): start over
         if (!f) {
             f = std::tmpfile();  // deleted by the system when closed, or when the host goes
             if (!f) {
                 failed = true;
                 return;
             }
-            w = img.w;
-            h = img.h;
+            w = img->w;
+            h = img->h;
+        }
+        {
+            const uint64_t g = gen;
+            cv.wait(l, [&] { return !queued.img || g != gen || failed; });
+            if (g != gen || failed) return;
         }
         const size_t most = std::max<size_t>(budgetBytes / slotBytes(), 1);
-        size_t slot;
-        const int have = find(key, time, time, false);
+        size_t s;
+        const int have = findLocked(key, time, time, false);
         if (have >= 0) {
             // Already there. Only a complete frame replaces a partly built one.
             if (slots[size_t(have)].complete || !complete) return;
-            slot = size_t(have);
+            s = size_t(have);
         } else if (slots.size() < most) {
-            slot = slots.size();
+            s = slots.size();
             slots.emplace_back();
         } else {
-            slot = next % slots.size();
-            next = (slot + 1) % slots.size();
+            // The oldest, unless the writer has it in hand right now.
+            s = next % slots.size();
+            if (writing && s == writingSlot) s = (s + 1) % slots.size();
+            next = (s + 1) % slots.size();
         }
-        if (fseeko(f, off_t(slot * slotBytes()), SEEK_SET) != 0 ||
-            std::fwrite(img.px.data(), 1, slotBytes(), f) != slotBytes()) {
-            failed = true;  // disk full, most likely: do without
-            reset();
-            return;
+        if (writing && s == writingSlot) return;  // (only with a single slot)
+        slots[s] = Slot{key, chain, time, fp, true, complete, true};
+        queued.slot = s;
+        queued.img = img;
+        if (!worker.joinable()) worker = std::thread([this] { run(); });
+        cv.notify_all();
+    }
+
+private:
+    struct Job {
+        size_t slot = 0;
+        std::shared_ptr<const mosh::Image> img;
+    };
+    mutable std::mutex m;
+    std::condition_variable cv;
+    FILE* f = nullptr;
+    bool failed = false;
+    int w = 0, h = 0;
+    std::vector<Slot> slots;
+    size_t next = 0;  // the oldest slot (overwritten next)
+    Job queued;
+    bool writing = false;
+    size_t writingSlot = 0;
+    uint64_t gen = 0;  // goes up when the store starts over
+    bool quit = false;
+    std::thread worker;
+
+    int findLocked(uint64_t key, int lo, int hi, bool completeOnly) const {
+        int best = -1;
+        for (size_t i = 0; i < slots.size(); ++i)
+            if (slots[i].used && slots[i].key == key && slots[i].time >= lo && slots[i].time <= hi &&
+                (slots[i].complete || !completeOnly) &&
+                (best < 0 || slots[i].time > slots[size_t(best)].time))
+                best = int(i);
+        return best;
+    }
+    // Starts over: forgets every frame. Waits for a write in progress to end
+    // first (the file can't be closed under it).
+    void resetLocked(std::unique_lock<std::mutex>& l) {
+        queued.img.reset();
+        cv.wait(l, [&] { return !writing; });
+        if (f) std::fclose(f);
+        f = nullptr;
+        slots.clear();
+        next = 0;
+        w = h = 0;
+        ++gen;
+        cv.notify_all();
+    }
+    static bool writeAt(int fd, const float* data, size_t n, off_t at) {
+        const char* p = reinterpret_cast<const char*>(data);
+        while (n > 0) {
+            const ssize_t k = ::pwrite(fd, p, n, at);
+            if (k <= 0) return false;
+            p += k;
+            n -= size_t(k);
+            at += off_t(k);
         }
-        slots[slot] = Slot{key, chain, time, fp, true, complete};
+        return true;
+    }
+    static bool readAt(int fd, float* data, size_t n, off_t at) {
+        char* p = reinterpret_cast<char*>(data);
+        while (n > 0) {
+            const ssize_t k = ::pread(fd, p, n, at);
+            if (k <= 0) return false;
+            p += k;
+            n -= size_t(k);
+            at += off_t(k);
+        }
+        return true;
+    }
+    void run() {
+        std::unique_lock<std::mutex> l(m);
+        for (;;) {
+            cv.wait(l, [&] { return quit || queued.img; });
+            if (quit) return;
+            Job j = std::move(queued);
+            queued = Job{};
+            writing = true;
+            writingSlot = j.slot;
+            const int fd = fileno(f);
+            const size_t n = slotBytes();
+            const uint64_t g = gen;
+            l.unlock();
+            const bool ok = writeAt(fd, j.img->px.data(), n, off_t(j.slot * n));
+            j.img.reset();
+            l.lock();
+            writing = false;
+            if (g == gen) {
+                if (ok) {
+                    slots[j.slot].pending = false;
+                } else {
+                    failed = true;  // disk full, most likely: do without
+                    resetLocked(l);
+                }
+            }
+            cv.notify_all();
+        }
     }
 };
 
@@ -976,7 +1104,7 @@ void storeState(Instance* in, uint64_t key, uint64_t chain, int time, uint64_t f
     }
     in->states.push_front(CachedState{key, time, fp, img, complete});
     while (in->states.size() > kStatesKept) in->states.pop_back();
-    in->disk.put(key, chain, time, fp, *img, diskBudget(), complete);
+    in->disk.put(key, chain, time, fp, img, diskBudget(), complete);
     for (auto it = in->states.begin() + 1; it != in->states.end();)
         it = onDiskToo(in, *it) ? in->states.erase(it) : it + 1;
 }
@@ -995,9 +1123,11 @@ const Frame* frameAt(FrameCache& fc, int t);
 
 // Where to pick the mosh up from: the latest state for this chain at or before
 // t, in memory or on disk. Leaves `state` / `from` / `complete` alone if there
-// is none. A state whose footage has since changed is thrown away.
+// is none. A state whose footage has since changed is thrown away. `shared`
+// says the picture is the cache's own (perhaps being written to disk too):
+// the mosh may read it but not change it (see advance()).
 void resumeMosh(Instance* in, uint64_t key, int S, int t, FrameCache& fc, std::shared_ptr<mosh::Image>& state,
-                int& from, bool& complete, BuildInfo& info) {
+                bool& shared, int& from, bool& complete, BuildInfo& info) {
     CachedState* c = findState(in, key, S, t);
     if (c) {
         // (If the frame can't be had at all, there's nothing to check it with.)
@@ -1011,7 +1141,7 @@ void resumeMosh(Instance* in, uint64_t key, int S, int t, FrameCache& fc, std::s
     // Disk, if it is further along, or the same frame but complete.
     const int slot = in->disk.find(key, S, t, true);  // (only frames built with all they needed)
     if (slot >= 0) {
-        const DiskStore::Slot d = in->disk.slots[size_t(slot)];
+        const DiskStore::Slot d = in->disk.slot(slot);
         const bool better = !c || d.time > c->time || (d.time == c->time && !c->complete);
         if (better) {
             const Frame* at = frameAt(fc, d.time);
@@ -1024,6 +1154,7 @@ void resumeMosh(Instance* in, uint64_t key, int S, int t, FrameCache& fc, std::s
                 info.msLoad += msNow() - tl;
                 if (loaded) {
                     state = std::move(img);
+                    shared = false;
                     from = d.time;
                     complete = true;
                     info.usedCache = info.fromDisk = true;
@@ -1044,7 +1175,10 @@ void resumeMosh(Instance* in, uint64_t key, int S, int t, FrameCache& fc, std::s
                 state = std::move(it->img);
                 in->states.erase(it);
             } else {
-                state = std::make_shared<mosh::Image>(*it->img);
+                // Still wanted as it is (in the cache, or on its way to disk):
+                // shared, and the next step builds a new picture from it.
+                state = it->img;
+                shared = true;
             }
             break;
         }
@@ -1059,12 +1193,28 @@ void sameAsLastTime(Instance* in, uint64_t key, int t, std::shared_ptr<mosh::Ima
     if (complete) return;
     const int slot = in->disk.find(key, t, t, false);
     if (slot < 0) return;
-    const bool was = in->disk.slots[size_t(slot)].complete;
+    const bool was = in->disk.slot(slot).complete;
     auto stored = std::make_shared<mosh::Image>();
     if (!in->disk.load(slot, *stored) || stored->w != state->w || stored->h != state->h) return;
     state = std::move(stored);
     complete = was;
     info.fromDisk = true;
+}
+
+// One step of the mosh on `state`. A shared picture is never changed (it may
+// be in the middle of being written to disk): the step builds a new one from
+// it instead, which costs nothing more than stepping in place.
+void advance(std::shared_ptr<mosh::Image>& state, bool& shared, const mosh::ImageRef& resCur,
+             const mosh::ImageRef& resPrev, const mosh::ImageRef& healTo, const mosh::MotionField& mf,
+             const mosh::StepSettings& ss, int k, mosh::Scratch& sc) {
+    if (shared) {
+        auto fresh = std::make_shared<mosh::Image>();
+        mosh::stepInto(*state, *fresh, resCur, resPrev, healTo, mf, ss, k);
+        state = std::move(fresh);
+        shared = false;
+    } else {
+        mosh::step(*state, resCur, resPrev, healTo, mf, ss, k, sc);
+    }
 }
 
 // Builds the moshed picture for frame t. On success `out` holds it and `real`
@@ -1125,13 +1275,13 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
             const int slot = in->disk.findChain(base, t, t);
             const Frame* now = fc.get(t);
             auto stored = std::make_shared<mosh::Image>();
-            if (slot < 0 || !now || now->fp != in->disk.slots[size_t(slot)].fp || !in->disk.load(slot, *stored))
+            if (slot < 0 || !now || now->fp != in->disk.slot(slot).fp || !in->disk.load(slot, *stored))
                 return false;
             out = std::move(stored);
             real = fc.take(now);
             info.usedCache = info.fromDisk = true;
             info.from = t;
-            info.complete = in->disk.slots[size_t(slot)].complete;
+            info.complete = in->disk.slot(slot).complete;
             info.ok = true;
             return true;
         }
@@ -1146,8 +1296,9 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
 
         int from = S;
         std::shared_ptr<mosh::Image> state;
+        bool shared = false;
         bool complete = haveBefore;  // (without the frame before, there's no motion to repeat)
-        resumeMosh(in, key, S, t, fc, state, from, complete, info);
+        resumeMosh(in, key, S, t, fc, state, shared, from, complete, info);
         if (!state) {  // nothing to carry on from: the mosh starts as the frozen frame
             state = std::make_shared<mosh::Image>();
             mosh::copyImage(frozen.img, *state);
@@ -1157,7 +1308,7 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
             const Frame* cur = ss.heal > 0.f ? fc.get(k) : nullptr;
             {
                 Stopwatch sw(info.msStep);
-                mosh::step(*state, nullptr, nullptr, cur ? cur->img : mosh::ImageRef(), mf, ss, k, sc);
+                advance(state, shared, nullptr, nullptr, cur ? cur->img : mosh::ImageRef(), mf, ss, k, sc);
             }
             ++info.applied;
             if (gFx->abort(effect)) return false;
@@ -1190,7 +1341,7 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
     } else if (const int slot = in->disk.findChain(base, S, t); slot >= 0) {
         // The held frame can't be had, but this mosh has been through here:
         // carry on from what was kept (resumeMosh picks it up).
-        key = in->disk.slots[size_t(slot)].key;
+        key = in->disk.slot(slot).key;
     } else if ((rf = fc.get(S))) {
         // Making do with frame S instead: not the real thing.
         key = hashMix(base, rf->fp);
@@ -1203,7 +1354,8 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
 
     int from = S;
     std::shared_ptr<mosh::Image> state;
-    resumeMosh(in, key, S, t, fc, state, from, complete, info);
+    bool shared = false;
+    resumeMosh(in, key, S, t, fc, state, shared, from, complete, info);
     if (!state && !rf) {
         // The mosh has been through here, but none of it can be picked up
         // from (it was made without the held frame, so only memory kept it,
@@ -1214,7 +1366,7 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
         fc.pin = S;
         complete = false;
         from = S;
-        resumeMosh(in, key, S, t, fc, state, from, complete, info);
+        resumeMosh(in, key, S, t, fc, state, shared, from, complete, info);
     }
     if (!state) {
         if (!rf) return false;  // nothing to start from
@@ -1237,7 +1389,7 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
                 info.msMotion += msNow() - tm;
                 const Frame* hl = ss.heal > 0.f ? fc.get(k) : nullptr;
                 Stopwatch sw(info.msStep);
-                mosh::step(*state, a->img, b->img, hl ? hl->img : mosh::ImageRef(), mf, ss, k, sc);
+                advance(state, shared, a->img, b->img, hl ? hl->img : mosh::ImageRef(), mf, ss, k, sc);
                 ++info.applied;
             } else {
                 ++info.skipped;  // a frame it needed wasn't to be had

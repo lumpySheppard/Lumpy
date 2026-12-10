@@ -1367,10 +1367,10 @@ std::vector<StepSpec> schedule(int start, int t, const TimeSettings& ts) {
     return out;
 }
 
-void step(Image& state, const ImageRef& resCur, const ImageRef& resPrev, const ImageRef& healTo,
-          const MotionField& mfIn, const StepSettings& s, int k, Scratch& sc) {
-    if (state.empty()) return;
-    Plan pl = makePlan(mfIn, s, k, state.h);
+void stepInto(const ImageRef& old, Image& next, const ImageRef& resCur, const ImageRef& resPrev,
+              const ImageRef& healTo, const MotionField& mfIn, const StepSettings& s, int k) {
+    if (old.empty()) return;
+    Plan pl = makePlan(mfIn, s, k, old.h);
 
     std::vector<float> sdx, sdy;
     if (s.smooth && !pl.mf.empty()) {
@@ -1384,10 +1384,9 @@ void step(Image& state, const ImageRef& resCur, const ImageRef& resPrev, const I
     const ColourSettings& col = s.colour;
     const bool drift = col.chromaDrift > 0.f;
     const float driftScale = s.motionScale * (1.f + 2.f * col.chromaDrift);
-    const bool useRes = s.residual > 0.f && !resCur.empty() && !resPrev.empty() && resCur.w == state.w &&
-                        resCur.h == state.h && resPrev.w == state.w && resPrev.h == state.h;
-    const bool heal = s.heal > 0.f && !healTo.empty() && healTo.w == state.w && healTo.h == state.h;
-    const ImageRef old(state);
+    const bool useRes = s.residual > 0.f && !resCur.empty() && !resPrev.empty() && resCur.w == old.w &&
+                        resCur.h == old.h && resPrev.w == old.w && resPrev.h == old.h;
+    const bool heal = s.heal > 0.f && !healTo.empty() && healTo.w == old.w && healTo.h == old.h;
     const float hi = maxValue(useRes ? resCur : (heal ? healTo : old));
 
     const float chromaGain = 1.f + 1.5f * col.bleed;
@@ -1403,13 +1402,13 @@ void step(Image& state, const ImageRef& resCur, const ImageRef& resPrev, const I
     // state goes straight into its row, and the other moved pictures a row
     // needs (the colour moved further, the real frame before) only ever exist
     // as one row each. Nothing else the size of a frame is needed.
-    Image& next = sc.next;
-    if (next.w != state.w || next.h != state.h || next.px.size() != state.px.size()) next = Image(state.w, state.h);
-    const size_t rowFloats = size_t(state.w) * 4;
+    if (next.w != old.w || next.h != old.h || next.px.size() != size_t(old.w) * size_t(old.h) * 4)
+        next = Image(old.w, old.h);
+    const size_t rowFloats = size_t(old.w) * 4;
     const ImageRef moved[2] = {old, resPrev};  // (moved by the same vectors)
-    parallelFor((state.h + kBand - 1) / kBand, [&](int band) {
+    parallelFor((old.h + kBand - 1) / kBand, [&](int band) {
         std::vector<float> driftRow(drift ? rowFloats : 0), realRow(useRes ? rowFloats : 0);
-        for (int y = band * kBand, ye = std::min(state.h, y + kBand); y < ye; ++y) {
+        for (int y = band * kBand, ye = std::min(old.h, y + kBand); y < ye; ++y) {
             float* o = next.row(y);
             float* const rows[2] = {o, realRow.data()};
             float* const driftRows[1] = {driftRow.data()};
@@ -1422,7 +1421,7 @@ void step(Image& state, const ImageRef& resCur, const ImageRef& resPrev, const I
             const float* hc = heal ? healTo.row(y) : nullptr;
             const int cy = std::min(y / mf.cell, std::max(0, mf.ch - 1));
             int cx = 0, cellEnd = mf.cell;  // cx = min(x / cell, cw - 1), counted along
-            for (int x = 0; x < state.w; ++x) {
+            for (int x = 0; x < old.w; ++x) {
                 if (x == cellEnd && cx < mf.cw - 1) {
                     ++cx;
                     cellEnd += mf.cell;
@@ -1493,8 +1492,14 @@ void step(Image& state, const ImageRef& resCur, const ImageRef& resPrev, const I
             }
     });
 
+}
+
+void step(Image& state, const ImageRef& resCur, const ImageRef& resPrev, const ImageRef& healTo,
+          const MotionField& mf, const StepSettings& s, int k, Scratch& sc) {
+    if (state.empty()) return;
+    stepInto(state, sc.next, resCur, resPrev, healTo, mf, s, k);
     // The picture just built is the state now; the old one is the spare.
-    state.px.swap(next.px);
+    state.px.swap(sc.next.px);
 }
 
 uint64_t fingerprint(const ImageRef& img) {

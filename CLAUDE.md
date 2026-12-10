@@ -77,14 +77,20 @@ Useful when something goes wrong in Resolve:
 
 ## State at hand-over
 
-- EriksTV 1.8, FilmFlash 1.11, GateFlare 1.17. All tests pass on macOS and
+- EriksTV 1.9, FilmFlash 1.11, GateFlare 1.17. All tests pass on macOS and
   Linux in CI. Almost nothing has been confirmed inside Resolve by anyone but
   the owner; treat reports from Resolve as the ground truth.
 - EriksTV at 4K is slow in Resolve (reported as freezing). Known causes:
   parking deep in a mosh rebuilds every step from Mosh Start; each step at
   UHD costs about half a second in the test host (4-core). 1.8 adds Mosh
   Resolution (Full / Half / Quarter): on real 4K footage on an M1 Max a cold
-  park 35 frames in goes 2.8 s / 1.5 s / 0.8 s. Not yet tried in Resolve.
+  park 35 frames in goes 2.8 s / 1.5 s / 0.8 s. Tried in Resolve 21 on the
+  owner's 4K timeline (1.8): parking 40 frames in took 4.5 s Full, 2.3 s
+  Half, 2.2 s Quarter; about 2 s of that is Resolve handing over source
+  frames, which Mosh Resolution can't reduce. Playback was 18.6 fps at Full
+  (saving each frame to disk was most of it) and 24 fps at Half. 1.9 saves
+  in the background: Full playback 166 -> 107 ms a frame in the test host,
+  picture identical. Not yet re-checked in Resolve.
 - Building on this Mac: the Command Line Tools' own C++ header folder is a
   near-empty leftover, so clang can't find <algorithm>. Until they are
   reinstalled, configure with

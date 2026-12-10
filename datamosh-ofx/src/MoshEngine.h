@@ -203,6 +203,11 @@ void predict(const ImageRef& ref, const MotionField& mf, float scale, bool smoot
 //   k:        output frame number (drives the per-frame randomness)
 void step(Image& state, const ImageRef& resCur, const ImageRef& resPrev, const ImageRef& healTo,
           const MotionField& mf, const StepSettings& s, int k, Scratch& scratch);
+// The same step, reading `old` and building the new picture in `next`
+// (resized to match). `old` is left as it was, so a picture something else
+// is still reading (a frame being saved) can be carried on from without a copy.
+void stepInto(const ImageRef& old, Image& next, const ImageRef& resCur, const ImageRef& resPrev,
+              const ImageRef& healTo, const MotionField& mf, const StepSettings& s, int k);
 
 // Cheap content fingerprint (sparse sample) so caches notice changed footage.
 uint64_t fingerprint(const ImageRef& img);

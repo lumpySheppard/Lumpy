@@ -229,6 +229,11 @@ Resolve's own cost for those frames comes on top.
 - From 1.7, pictures bigger than HD have their motion found on a half-size
   copy (the same blocks, vectors to the half pixel instead of the quarter).
   The mosh itself is still built at full size.
+- From 1.9, finished frames are written to the disk store while the next
+  one is being built, instead of before it. Playing through a mosh at 4K
+  and Full, a frame took 166 ms in 1.8 and takes 107 ms now (on an M1 Max,
+  in the test host); the picture is exactly the same. In Resolve, Full had
+  played at about 18 fps on 4K footage, with saving most of each frame.
 
 **Show Diagnostics** prints a TIME line: how long the frame took and where
 it went (frames from the host, motion, mosh, saving to disk, loading from

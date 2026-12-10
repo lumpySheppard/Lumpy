@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(EriksTV VERSION 1.8.0 LANGUAGES CXX)
+project(EriksTV VERSION 1.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -156,6 +156,20 @@ if(NOT WIN32)
            COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/revisit3.rgb
                    --start-here 24 --set residual=0.5 --set blockVariety=0.6 --revisit)
   set_tests_properties(minihost_revisit_normal_host PROPERTIES ENVIRONMENT "ERIKSTV_DISK_MB=1")
+  # Frames are written to disk on a thread of their own while the next is
+  # built. With frames big enough that the writer is busy (1080p), every
+  # frame must still reach the disk: on a host that hands over nothing but
+  # the frame being rendered, revisiting must give the same pictures.
+  add_test(NAME minihost_background_save_current_only_revisit
+           COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 1920 1080 ${CMAKE_BINARY_DIR}/bgsave.rgb
+                   --start-here 24 --set residual=0.5 --set blockVariety=0.5 --current-only --sequential-only
+                   --revisit)
+  # ... and with room for only three frames on disk, so slots are reused
+  # while one is still being written.
+  add_test(NAME minihost_background_save_small_disk_revisit
+           COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 1920 1080 ${CMAKE_BINARY_DIR}/bgsave2.rgb
+                   --start-here 24 --set residual=0.5 --set gStreak=0.05 --revisit)
+  set_tests_properties(minihost_background_save_small_disk_revisit PROPERTIES ENVIRONMENT "ERIKSTV_DISK_MB=100")
   # Show Diagnostics only draws on the picture.
   add_test(NAME minihost_diagnostics
            COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/diag.rgb
