@@ -77,7 +77,7 @@ Useful when something goes wrong in Resolve:
 
 ## State at hand-over
 
-- EriksTV 1.9, FilmFlash 1.11, GateFlare 1.17. All tests pass on macOS and
+- EriksTV 1.9, FilmFlash 1.12, GateFlare 1.17. All tests pass on macOS and
   Linux in CI. Almost nothing has been confirmed inside Resolve by anyone but
   the owner; treat reports from Resolve as the ground truth.
 - EriksTV at 4K is slow in Resolve (reported as freezing). Known causes:
@@ -97,5 +97,15 @@ Useful when something goes wrong in Resolve:
   `-DCMAKE_CXX_FLAGS="-nostdinc++ -isystem $(xcrun --show-sdk-path)/usr/include/c++/v1"`.
 - FilmFlash Hand Crank plays at about 11 fps on the owner's machine: every
   frame is an in-between picture made by following motion between two
-  source frames.
+  source frames. Measured in Resolve 21 at 4K (1.12's TIME line): 9.5 fps,
+  85-170 ms a frame, all of it FilmFlash's own work (Resolve hands over the
+  frames in 0 ms). Profile in the test host: film look ~1/3, in-between
+  picture ~1/4, linear conversion ~1/10. Taking frames in with one pass
+  instead of three gained nothing (tried, reverted). A Metal (GPU) port is
+  planned, phase 0 first: check Resolve hands other-time frames over as
+  Metal buffers. No Metal compiler here (no Xcode): build shaders from
+  source at run time.
+- The owner's Hand Crank references (two screen recordings, 24 fps) flicker
+  in sudden 1-2 frame jolts of 1-4 stops, 2.5-5 a second, with the action
+  leaping on the bright frames; FilmFlash's crank only drifts ~0.5 stop.
 - Offered, not built: a "write log" option in each plugin.

@@ -9,6 +9,7 @@
 // Plain OFX C API; the image work is in FlashEngine.
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,7 @@
 namespace {
 
 const char* const kPluginId = "com.lumpy.FilmFlash";
+const int kVersionMajor = 1, kVersionMinor = 12;
 const char* const kGrouping = "Lumpy";
 
 enum P {
@@ -681,9 +683,36 @@ Plan planFor(Instance* in, const Values& v, double t) {
     return pl;
 }
 
+// Where the time of one render goes, in milliseconds (Show Diagnostics and
+// the FILMFLASH_LOG trace): the host handing over source frames, copying
+// them, the motion work (in-between pictures, motion blur), the film look,
+// and writing the output. A render runs on one thread, so each thread keeps
+// its own.
+double msNow() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+struct Times {
+    double host = 0, copy = 0, motion = 0, look = 0, out = 0, total = 0;
+    int frames = 0;  // source frames asked of the host
+};
+thread_local Times* tTimes = nullptr;
+struct Stopwatch {  // adds the time it was alive to `slot` (when there is a Times to add to)
+    double* slot;
+    double t0;
+    explicit Stopwatch(double Times::*m) : slot(tTimes ? &(tTimes->*m) : nullptr), t0(msNow()) {}
+    ~Stopwatch() {
+        if (slot) *slot += msNow() - t0;
+    }
+};
+
 bool fetch(OfxImageClipHandle clip, double t, flash::Image& img, OfxRectI& bounds) {
     OfxPropertySetHandle h = nullptr;
-    if (!clip || gFx->clipGetImage(clip, t, nullptr, &h) != kOfxStatOK || !h) return false;
+    if (tTimes) ++tTimes->frames;
+    {
+        Stopwatch sw(&Times::host);
+        if (!clip || gFx->clipGetImage(clip, t, nullptr, &h) != kOfxStatOK || !h) return false;
+    }
+    Stopwatch sw(&Times::copy);
     void* data = nullptr;
     int rowBytes = 0;
     char* depth = nullptr;
@@ -1043,6 +1072,7 @@ bool gather(OfxImageClipHandle clip, double s, float width, double t, int encodi
             }
         }
         any = true;
+        Stopwatch sw(&Times::motion);
         ex.add(std::move(im), k);
     }
     if (!any) {
@@ -1053,6 +1083,7 @@ bool gather(OfxImageClipHandle clip, double s, float width, double t, int encodi
         }
         return fetch(clip, t, out, bounds);
     }
+    Stopwatch sw(&Times::motion);
     return ex.finish(out, &linear);
 }
 
@@ -1138,12 +1169,15 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     gProp->propGetDouble(inArgs, kOfxPropTime, 0, &t);
     gProp->propGetIntN(inArgs, kOfxImageEffectPropRenderWindow, 4, &win.x1);
     gProp->propGetDoubleN(inArgs, kOfxImageEffectPropRenderScale, 2, rs);
+    Times times;
+    const double renderStart = msNow();
+    tTimes = &times;
+    struct Unset {  // (however this function ends)
+        ~Unset() { tTimes = nullptr; }
+    } unset;
     const Values v = readValues(in, t);
     const Plan pl = planFor(in, v, t);
     flash::Look lk = lookFrom(v);
-    if (std::getenv("FILMFLASH_LOG"))  // timing trace for testing outside a host
-        std::fprintf(stderr, "FFLOG t=%.0f stops=%.3f sFrom=%.3f sTo=%.3f blur=%.3f\n", t, pl.stops, pl.sFrom,
-                     pl.sTo, pl.blur);
 
     flash::Image a, b;
     OfxRectI ab{0, 0, 0, 0}, bb{0, 0, 0, 0};
@@ -1162,8 +1196,12 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     const int width = haveA ? a.w : b.w;
     lk.halationRadius = v.f(P_HALSIZE) / 100.f * float(width);
     shiftFor(v, int(std::lround(t)), width, haveA ? a.h : b.h, lk);
-    if (haveA) flash::render(a, pl.stops, lk, a, linA);
-    if (haveB) flash::render(b, pl.stops, lk, b, linB);
+    {
+        Stopwatch sw(&Times::look);
+        if (haveA) flash::render(a, pl.stops, lk, a, linA);
+        if (haveB) flash::render(b, pl.stops, lk, b, linB);
+    }
+    const double outStart = msNow();
     const float wb = haveA && haveB ? pl.toWeight : (haveB ? 1.f : 0.f);
 
     OfxPropertySetHandle dh = nullptr;
@@ -1194,10 +1232,19 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             }
         }
     });
+    times.out = msNow() - outStart;
+    times.total = msNow() - renderStart;
+    tTimes = nullptr;  // (the diagnostics' own work isn't counted)
+    if (std::getenv("FILMFLASH_LOG"))  // trace for testing outside a host
+        std::fprintf(stderr,
+                     "FFLOG t=%.0f stops=%.3f sFrom=%.3f sTo=%.3f blur=%.3f frames=%d total=%.0f host=%.0f "
+                     "copy=%.0f motion=%.0f look=%.0f out=%.0f\n",
+                     t, pl.stops, pl.sFrom, pl.sTo, pl.blur, times.frames, times.total, times.host, times.copy,
+                     times.motion, times.look, times.out);
     if (diag) {
         std::vector<std::string> lines;
-        lines.push_back("FILMFLASH DIAGNOSTICS   T " + fmt("%.1f", t) + "   FLASH " + fmt("%.2f", pl.stops) +
-                        " STOPS");
+        lines.push_back("FILMFLASH " + std::to_string(kVersionMajor) + "." + std::to_string(kVersionMinor) +
+                        "   T " + fmt("%.1f", t) + "   FLASH " + fmt("%.2f", pl.stops) + " STOPS");
         if (in->transition) {
             static const char* const src[] = {"NONE - SPEED OFF", "TRANSITION PARAM", "FRAME RANGE"};
             lines.push_back("P " + fmt("%.3f", pl.p) + "   STEP " + fmt("%.4f", pl.dp) + " FROM " + src[pl.dpSource]);
@@ -1237,6 +1284,11 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         };
         stat(in->transition ? "OUT SHOT" : "SOURCE", sa);
         stat("IN SHOT", sb);
+        auto ms = [](double x) { return std::to_string(int(std::lround(x))); };
+        lines.push_back("TIME " + ms(times.total) + " MS AT " + std::to_string(width) + "X" +
+                        std::to_string(haveA ? a.h : b.h) + ":  " + std::to_string(times.frames) +
+                        " FRAMES FROM HOST " + ms(times.host) + "  COPY " + ms(times.copy) + "  MOTION " +
+                        ms(times.motion) + "  LOOK " + ms(times.look) + "  OUT " + ms(times.out));
         drawText(static_cast<float*>(dd), drb, db, lines);
     }
     gFx->clipReleaseImage(dh);
@@ -1270,7 +1322,7 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
 
 void setHost(OfxHost* host) { gHost = host; }
 
-OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, 1, 11, setHost, mainEntry};
+OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, kVersionMajor, kVersionMinor, setHost, mainEntry};
 
 }  // namespace
 

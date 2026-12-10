@@ -320,6 +320,16 @@ Every control except Input Encoding and Seed can be keyframed.
   pixel, which takes about 40% off the time a flash frame costs.
 - Nothing is kept between frames.
 
+**Show Diagnostics** ends with a TIME line: how long the frame took and
+where it went. FRAMES FROM HOST is Resolve handing over the source frames
+the plugin asked for (how many, and how long), COPY is taking them in,
+MOTION the in-between pictures and motion blur, LOOK the film look, OUT
+writing the result. (With Show Diagnostics on, the plugin asks for one
+extra frame to check the host is giving it other moments, so that frame is
+counted too.) Measured at 4K on an M1 Max in the test host, a Hand Crank
+frame at the defaults is about 76 ms: 12 frames from host, 14 copy, 24
+motion, 25 look.
+
 ## Build
 
 ```

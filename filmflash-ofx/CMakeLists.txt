@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(FilmFlash VERSION 1.11.0 LANGUAGES CXX)
+project(FilmFlash VERSION 1.12.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -77,6 +77,13 @@ if(NOT WIN32)
                    --offset 8 --frames 32 --set timing=3 --set crankOn=1 --set crankSlowest=10
                    --set crankFastest=36 --set crankRandomness=0.7
                    --expect-fetches-above 1.5 --expect-no-failed-fetches --max-below 1.0)
+  # Show Diagnostics on the hand crank, with its TIME line: every frame
+  # renders and nothing comes out as NaN. (One pass only: the times drawn on
+  # the picture differ from run to run, so two renders can't be compared.)
+  add_test(NAME effect_hand_crank_diagnostics
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crank_diag.rgb --context filter
+                   --offset 8 --frames 16 --set timing=3 --set crankOn=1 --set diagnostics=1
+                   --expect-no-failed-fetches --sequential-only)
   # ... on top of a run-out, on log footage.
   add_test(NAME effect_hand_crank_with_run_out
            COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crank_out.rgb --context filter
