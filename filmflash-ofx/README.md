@@ -223,7 +223,7 @@ Things worth knowing:
 - **Cost.** With Speed Change on, every frame is made from two source
   frames by following the motion between them, on every frame of the clip.
   Speed Change 0 and Motion Blur 0 leave only the brightness change, which
-  costs about a third as much.
+  costs roughly half as much in the test host.
 
 **Timing Shift** (effect and transition)
 
