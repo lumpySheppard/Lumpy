@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(FilmFlash VERSION 1.9.0 LANGUAGES CXX)
+project(FilmFlash VERSION 1.10.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -89,6 +89,23 @@ if(NOT WIN32)
   add_test(NAME effect_timing_shift
            COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_shift.rgb --context filter
                    --set timing=3 --set timingShift=0.3 --set shiftJitter=1 --set shiftShake=3 --max-below 1.0)
+  # Streak presets set the Timing Shift controls; Crisp Lines is also what the
+  # controls start at, so applying it gives the same picture as just turning
+  # Timing Shift up to 0.15.
+  add_test(NAME timing_shift_preset
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_preset.rgb --context filter
+                   --set timing=3 --set shiftPreset=1 --press applyShiftPreset@0
+                   --expect shiftLength=70 --expect shiftGhost=0.15 --expect timingShift=0.4 --max-below 1.0)
+  add_test(NAME timing_shift_crisp_a
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crisp_a.rgb --context filter
+                   --set timing=3 --set timingShift=0.15 --sequential-only)
+  add_test(NAME timing_shift_crisp_b
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crisp_b.rgb --context filter
+                   --set timing=3 --set shiftLength=77 --set shiftGhost=0.5 --set shiftPreset=0
+                   --press applyShiftPreset@0 --expect shiftLength=30 --sequential-only)
+  add_test(NAME timing_shift_crisp_is_the_default
+           COMMAND ${CMAKE_COMMAND} -E compare_files ${CMAKE_BINARY_DIR}/e_crisp_a.rgb ${CMAKE_BINARY_DIR}/e_crisp_b.rgb)
+  set_tests_properties(timing_shift_crisp_is_the_default PROPERTIES DEPENDS "timing_shift_crisp_a;timing_shift_crisp_b")
   add_test(NAME transition_timing_shift
            COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/t_shift.rgb --context transition
                    --set timingShift=0.25 --set shiftDirection=1 --set encoding=5 --expect-mean-above 23:0.6)

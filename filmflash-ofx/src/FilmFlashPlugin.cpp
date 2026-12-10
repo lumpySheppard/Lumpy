@@ -44,7 +44,7 @@ enum P {
     P_SPEEDUP, P_MAXSPEED, P_BLUR, P_SHUTTER, P_MAXBLUR,
     P_DIAG, P_HANDLES, P_SPEEDCURVE, P_RAMP,
     P_CRANK, P_CRANKRAND, P_CRANKTURN, P_CRANKWANDER, P_CRANKEXP, P_CRANKSPEED,
-    P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP, P_TSFALL, P_TSCLEAN, P_TSGHOST, P_TSSOFT,
+    P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP, P_TSFALL, P_TSCLEAN, P_TSGHOST, P_TSSOFT, P_TSPRESET,
     P_COUNT
 };
 enum PType { kDbl, kInt, kChoice, kRGB, kBool };
@@ -185,6 +185,13 @@ const std::vector<PDef>& defs() {
          "Blur under Camera Speed.",
          {1}, 0, 2, 0, 1, {}},
 
+        {P_TSPRESET, "shiftPreset", kChoice, kBoth, "grpShift", "Streak Preset",
+         "A starting point for the controls below: pick one and press Apply Streak Preset. "
+         "Crisp Lines: a fine, bright line from every light, fading fast. Soft Columns: broad "
+         "soft bands from bright things, ending in a faint ghost, like a real timing-shift "
+         "frame of a bright subject on a dark ground. Full Fault: the whole frame smeared into "
+         "long lines. Ghosting: a doubled picture that comes and goes while the frame jumps.",
+         {0}, 0, 3, 0, 3, {"Crisp Lines", "Soft Columns", "Full Fault", "Ghosting"}},
         {P_TSHIFT, "timingShift", kDbl, kBoth, "grpShift", "Timing Shift",
          "The shutter out of step with the film: the film is still moving for part of each "
          "exposure, so lights and bright things streak up or down the frame. This is how "
@@ -192,29 +199,29 @@ const std::vector<PDef>& defs() {
          "keeps its brightness. 0 = off, 0.15 = a touch, 0.4 = strong.",
          {0}, 0, 1, 0, 0.6, {}},
         {P_TSLEN, "shiftLength", kDbl, kBoth, "grpShift", "Streak Length",
-         "How far the film travels in that time, as a percentage of the frame height.", {60}, 0,
+         "How far the film travels in that time, as a percentage of the frame height.", {30}, 0,
          100, 0, 100, {}},
         {P_TSFALL, "shiftFalloff", kDbl, kBoth, "grpShift", "Streak Falloff",
          "0 = each streak is even along its length, easing out at the far end (the film moving "
          "at a steady speed). Higher = brightest at the light and fading away from it (the "
          "film coming to rest).",
-         {0.5}, 0, 6, 0, 4, {}},
+         {2.5}, 0, 6, 0, 4, {}},
         {P_TSSOFT, "shiftSoftness", kDbl, kBoth, "grpShift", "Streak Softness",
          "How soft the streaks are across their length, as a percentage of the frame width. "
          "Light that strong spreads in the film, so a real streak is a soft glowing column. "
-         "0 = hairlines, one for every bright pixel.",
-         {0.2}, 0, 3, 0, 1.5, {}},
+         "0 = fine lines, one for every bright point.",
+         {0}, 0, 3, 0, 1.5, {}},
         {P_TSGHOST, "shiftGhost", kDbl, kBoth, "grpShift", "Ghost",
          "How much of the streak is a second, faint picture instead: the frame caught where "
          "the film was before it moved, Streak Length away. 0 = all streak, 1 = all ghost.",
-         {0.15}, 0, 1, 0, 1, {}},
+         {0}, 0, 1, 0, 1, {}},
         {P_TSDIR, "shiftDirection", kChoice, kBoth, "grpShift", "Streak Direction",
          "Which way the streaks run from the lights.", {0}, 0, 2, 0, 2, {"Up", "Down", "Up & Down"}},
         {P_TSCLEAN, "shiftCleanup", kDbl, kBoth, "grpShift", "Cleanup",
          "Keeps the darker parts of the picture from streaking. 0 = everything smears, a veil "
          "over the whole frame. Higher = only lights and bright edges streak and the rest "
          "stays clean.",
-         {0.3}, 0, 1, 0, 1, {}},
+         {0}, 0, 1, 0, 1, {}},
         {P_TSHI, "shiftHighlights", kDbl, kBoth, "grpShift", "Highlight Heat",
          "How much hotter than the rest the brightest parts of the picture count as, in "
          "stops. Higher: lamps and windows throw long bright streaks. Lower: an even smear "
@@ -772,6 +779,16 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
                 }
             openGroup = d.group;
         }
+        if (d.id == P_TSHIFT) {
+            // Apply Streak Preset sits right after the preset list (defined just before).
+            OfxPropertySetHandle bp;
+            gParam->paramDefine(ps, kOfxParamTypePushButton, "applyShiftPreset", &bp);
+            gProp->propSetString(bp, kOfxPropLabel, 0, "Apply Streak Preset");
+            gProp->propSetString(bp, kOfxParamPropHint, 0,
+                                 "Set the Timing Shift controls to the chosen Streak Preset. Direction, Highlight "
+                                 "Heat and Into Next Frame are left as they are.");
+            gProp->propSetString(bp, kOfxParamPropParent, 0, "grpShift");
+        }
         if (d.id == P_FLEN) {
             // Set Cut Here sits right after Cut Frame (defined just before).
             OfxPropertySetHandle bp;
@@ -863,11 +880,32 @@ OfxStatus instanceChanged(OfxImageEffectHandle effect, OfxPropertySetHandle inAr
     char* name = nullptr;
     gProp->propGetString(inArgs, kOfxPropType, 0, &type);
     gProp->propGetString(inArgs, kOfxPropName, 0, &name);
-    if (!type || !name || std::strcmp(type, kOfxTypeParameter) || std::strcmp(name, "setCutHere"))
-        return kOfxStatReplyDefault;
+    if (!type || !name || std::strcmp(type, kOfxTypeParameter)) return kOfxStatReplyDefault;
     Instance* in = getInstance(effect);
     double t = 0;
     gProp->propGetDouble(inArgs, kOfxPropTime, 0, &t);
+    if (!std::strcmp(name, "applyShiftPreset")) {
+        if (!in || !in->h[P_TSPRESET]) return kOfxStatOK;
+        int which = 0;
+        gParam->paramGetValue(in->h[P_TSPRESET], &which);
+        // amount, length, falloff, softness, cleanup, ghost, jitter, shake
+        static const double presets[4][8] = {
+            {0.15, 30, 2.5, 0, 0, 0, 0.3, 0},      // Crisp Lines
+            {0.4, 70, 0.3, 0.2, 0.3, 0.15, 0.3, 0}, // Soft Columns
+            {0.35, 100, 0.3, 0, 0, 0, 0.5, 1},     // Full Fault
+            {0.3, 15, 2.5, 0, 0, 0.6, 1, 2},       // Ghosting
+        };
+        static const P order[8] = {P_TSHIFT, P_TSLEN, P_TSFALL, P_TSSOFT, P_TSCLEAN, P_TSGHOST, P_TSJIT, P_TSSHAKE};
+        const double* v = presets[std::min(std::max(which, 0), 3)];
+        OfxParamSetHandle ps;
+        gFx->getParamSet(effect, &ps);
+        gParam->paramEditBegin(ps, "Apply Streak Preset");
+        for (int i = 0; i < 8; ++i)
+            if (in->h[order[i]]) gParam->paramSetValue(in->h[order[i]], v[i]);
+        gParam->paramEditEnd(ps);
+        return kOfxStatOK;
+    }
+    if (std::strcmp(name, "setCutHere")) return kOfxStatReplyDefault;
     if (in && in->h[P_CUTFRAME]) gParam->paramSetValue(in->h[P_CUTFRAME], int(std::lround(t)));
     return kOfxStatOK;
 }
@@ -1190,7 +1228,7 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
 
 void setHost(OfxHost* host) { gHost = host; }
 
-OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, 1, 9, setHost, mainEntry};
+OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, 1, 10, setHost, mainEntry};
 
 }  // namespace
 

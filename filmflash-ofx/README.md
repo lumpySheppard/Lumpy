@@ -222,10 +222,10 @@ windows and hot edges throw streaks straight up or down the frame.
 | Timing Shift | How much light goes into the streaks, as a share of a full exposure. 0 = off, 0.15 = a touch, 0.4 = strong. The picture itself keeps its brightness. Keyframe it to bring the fault in and out |
 | Streak Length | How far the film travels in that time, as a percentage of the frame height. 100 with Into Next Frame on gives streaks the full height of the picture |
 | Streak Falloff | 0 = each streak is even along its length, easing out at the far end. Higher = brightest at the light, fading away from it |
-| Streak Softness | How soft the streaks are across their length, as a percentage of the frame width. Light that strong spreads in the film, so a real streak is a soft glowing column. 0 = hairlines, one for every bright pixel |
-| Ghost | How much of the streak is a second, faint picture instead: the frame caught where the film was before it moved, Streak Length away. 0 = all streak, 1 = all ghost. The default 0.15 gives streaks that end in a soft shape of the thing that threw them, as real ones do |
+| Streak Softness | How soft the streaks are across their length, as a percentage of the frame width. Light that strong spreads in the film, so a streak from a big bright thing on film is a soft glowing column. 0 = fine lines, one for every bright point |
+| Ghost | How much of the streak is a second, faint picture instead: the frame caught where the film was before it moved, Streak Length away. 0 = all streak, 1 = all ghost. Around 0.15 gives streaks that end in a soft shape of the thing that threw them, as real ones do |
 | Streak Direction | Up, Down, or Up & Down |
-| Cleanup | Keeps the darker parts of the picture from streaking (default 0.3). 0 = everything smears, a streaky veil over the whole frame. Higher = only lights and bright edges streak, and the rest of the picture is left exactly as it was |
+| Cleanup | Keeps the darker parts of the picture from streaking. 0 = everything smears, a streaky veil over the whole frame. Higher = only lights and bright edges streak, and the rest of the picture is left exactly as it was |
 | Highlight Heat | How much hotter than the rest the brightest parts count as, in stops. Rec.709 footage has its highlights clipped, so this is what makes a lamp throw a long streak. Lower it for an even smear of the whole picture |
 | Jitter | Frame-to-frame randomness in the amount and length: the fault coming and going |
 | Shake | The whole frame jumping out of register, up and down, as a percentage of the frame height. Works with Timing Shift at 0 too |
@@ -235,17 +235,17 @@ The streak is made on the exposure, before the film's shoulder, so it
 blooms and rolls off like the rest of the picture and builds with the
 flash. It looks best with Exposure set to Film Negative.
 
-Two starting points:
-- **A bright thing on a dark ground** (the classic look): Timing Shift
-  0.4, Streak Length 70, Falloff 0.3, the rest as it comes. The subject
-  throws soft bands of its own colour up the frame.
-- **Lights only**: Timing Shift 0.25, Streak Length 60, Cleanup 0.6. Only
-  the brightest things streak; the picture stays clean.
-- **The full fault**: Timing Shift 0.35, Streak Length 100, Falloff 0.3,
-  Cleanup 0, Jitter 0.5, Shake 1. The whole frame smears into long
-  vertical lines with the picture showing through.
-- **Ghosting**: Timing Shift 0.3, Streak Length 15, Ghost 0.6, Jitter 1,
-  Shake 2. A doubled picture that comes and goes while the frame jumps.
+**Streak Preset** sets these controls to a starting point; pick one and
+press **Apply Streak Preset**:
+
+| Preset | What you get | Sets |
+| --- | --- | --- |
+| Crisp Lines | A fine, bright line from every light, fading fast. This is also what the controls start at | Timing Shift 0.15, Length 30, Falloff 2.5, Softness 0, Cleanup 0, Ghost 0 |
+| Soft Columns | Broad soft bands from bright things, ending in a faint ghost: a bright subject on a dark ground, as in real timing-shift frames | Timing Shift 0.4, Length 70, Falloff 0.3, Softness 0.2, Cleanup 0.3, Ghost 0.15 |
+| Full Fault | The whole frame smeared into long vertical lines with the picture showing through | Timing Shift 0.35, Length 100, Falloff 0.3, Jitter 0.5, Shake 1 |
+| Ghosting | A doubled picture that comes and goes while the frame jumps | Timing Shift 0.3, Length 15, Ghost 0.6, Jitter 1, Shake 2 |
+
+Direction, Highlight Heat and Into Next Frame are left as you have them.
 
 **Film**
 
