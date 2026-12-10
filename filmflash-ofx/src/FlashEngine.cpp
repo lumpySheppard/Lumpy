@@ -152,8 +152,11 @@ inline float enc(const Curve& c, float l, int encoding) {
 // and fades it with distance. `cleanup` keeps the darker parts of the picture
 // from streaking at all, so only lights and bright edges do. `dir` = +1
 // streaks toward higher rows, -1 lower, 0 both. `roll` moves the whole frame.
+// `ghost` is the share of the moving light that lands in one place, at the
+// far end of the travel (the film waiting there before it moves): a faint
+// second picture, `length` away, instead of a streak.
 void timingShift(Image& im, float amount, int length, int dir, float cap, bool wrap, int roll, float falloff,
-                 float cleanup) {
+                 float cleanup, float ghost) {
     const int w = im.w, h = im.h;
     const int L = std::min(std::max(length, 0), h);
     const float f = L >= 1 ? std::min(std::max(amount, 0.f), 1.f) : 0.f;
@@ -164,7 +167,9 @@ void timingShift(Image& im, float amount, int length, int dir, float cap, bool w
     const double r = (L >= 1 && !even) ? std::exp(-fall / L) : 1.0;
     const double rTail = even ? 1.0 : std::pow(r, L + 1);
     const double norm = L < 1 ? 1.0 : even ? double(L) : r * (1.0 - std::pow(r, L)) / (1.0 - r);
-    const float gain = f / float(norm) * (dir == 0 ? 0.5f : 1.f);
+    const float gh = std::min(std::max(ghost, 0.f), 1.f);
+    const float gain = f * (1.f - gh) / float(norm) * (dir == 0 ? 0.5f : 1.f);
+    const float ghostGain = f * gh * (dir == 0 ? 0.5f : 1.f);
     // Cleanup: how bright (0..1 on the film's curve) a thing must be to streak.
     const float keyLo = 0.9f * std::min(std::max(cleanup, 0.f), 1.f), keyHi = keyLo + 0.25f;
     const int B = 16;  // columns at a time, so the rows are read in runs
@@ -213,7 +218,7 @@ void timingShift(Image& im, float amount, int length, int dir, float cap, bool w
                 for (int i = 0; i < h; ++i) {
                     float* ad = add.data() + size_t(rowOf(i)) * nb;
                     for (int k = 0; k < nb; ++k) {
-                        ad[k] += gain * float(acc[size_t(k)]);
+                        ad[k] += gain * float(acc[size_t(k)]) + (ghostGain > 0.f ? ghostGain * src(i - L, k) : 0.f);
                         acc[size_t(k)] = std::max(0.0, r * (acc[size_t(k)] + src(i, k)) - rTail * src(i - L, k));
                     }
                 }
@@ -345,7 +350,7 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
     if (shift)
         timingShift(out, lk.shiftAmount, int(std::lround(lk.shiftLength)), lk.shiftDirection * lk.upSign,
                     std::exp2(lk.shiftHighlights), lk.shiftWrap, lk.shiftRoll * lk.upSign, lk.shiftFalloff,
-                    lk.shiftCleanup);
+                    lk.shiftCleanup, lk.shiftGhost);
 
     // Pass 2: halation. Bright areas (past the middle of the curve) bloom
     // through the base and come back mostly in the red layer.

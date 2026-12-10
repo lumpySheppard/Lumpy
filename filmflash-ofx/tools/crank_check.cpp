@@ -146,6 +146,16 @@ int main() {
               "Falloff 0: the streak is even along its length");
         lk.shiftFalloff = 1.f;
 
+        // Ghost: the light again, once, at the far end of the travel.
+        lk.shiftGhost = 1.f;
+        Image ghost = lamp(w, h, lx, ly);
+        render(ghost, 0.f, lk, ghost);
+        lk.shiftGhost = 0.f;
+        std::printf("      all ghost: %.3f at the far end (60 rows up), %.3f half way there\n", at(ghost, ly - 60),
+                    at(ghost, ly - 30));
+        check(at(ghost, ly - 60) > 0.5f && std::fabs(at(ghost, ly - 30) - 0.05f) < 0.01f,
+              "Ghost: a second picture at the end of the travel, nothing in between");
+
         // Cleanup: a mid-grey frame smears everywhere without it; with it the
         // grey is left alone and the light still streaks.
         auto greyLamp = [&] {

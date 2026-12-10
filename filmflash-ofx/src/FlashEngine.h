@@ -97,6 +97,7 @@ struct Look {
     int shiftDirection = 1;       // +1 streaks run up the picture, -1 down, 0 both
     float shiftFalloff = 1.f;     // 0 = even along its length, higher = fades from the light
     float shiftCleanup = 0.f;     // 0 = everything streaks, 1 = only the brightest things
+    float shiftGhost = 0.f;       // share of the streak that is a second picture at its far end
     float shiftHighlights = 5.f;  // how hot the brightest parts count as, stops over the middle
     bool shiftWrap = true;        // a streak leaving the frame lands on the next frame
     int shiftRoll = 0;            // the whole frame out of register, pixels (+ = up)

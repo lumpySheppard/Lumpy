@@ -44,7 +44,7 @@ enum P {
     P_SPEEDUP, P_MAXSPEED, P_BLUR, P_SHUTTER, P_MAXBLUR,
     P_DIAG, P_HANDLES, P_SPEEDCURVE, P_RAMP,
     P_CRANK, P_CRANKRAND, P_CRANKTURN, P_CRANKWANDER, P_CRANKEXP, P_CRANKSPEED,
-    P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP, P_TSFALL, P_TSCLEAN,
+    P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP, P_TSFALL, P_TSCLEAN, P_TSGHOST,
     P_COUNT
 };
 enum PType { kDbl, kInt, kChoice, kRGB, kBool };
@@ -198,6 +198,10 @@ const std::vector<PDef>& defs() {
          "0 = each streak is even along its whole length (the film moving at a steady speed). "
          "Higher = brightest at the light and fading away from it (the film coming to rest).",
          {1}, 0, 6, 0, 4, {}},
+        {P_TSGHOST, "shiftGhost", kDbl, kBoth, "grpShift", "Ghost",
+         "How much of the streak is a second, faint picture instead: the frame caught where "
+         "the film was before it moved, Streak Length away. 0 = all streak, 1 = all ghost.",
+         {0}, 0, 1, 0, 1, {}},
         {P_TSDIR, "shiftDirection", kChoice, kBoth, "grpShift", "Streak Direction",
          "Which way the streaks run from the lights.", {0}, 0, 2, 0, 2, {"Up", "Down", "Up & Down"}},
         {P_TSCLEAN, "shiftCleanup", kDbl, kBoth, "grpShift", "Cleanup",
@@ -369,6 +373,7 @@ void shiftFor(const Values& v, int frame, int height, flash::Look& lk) {
     lk.shiftDirection = dirChoice == 0 ? +1 : dirChoice == 1 ? -1 : 0;
     lk.shiftFalloff = v.f(P_TSFALL);
     lk.shiftCleanup = v.f(P_TSCLEAN);
+    lk.shiftGhost = v.f(P_TSGHOST);
     lk.shiftHighlights = v.f(P_TSHI);
     lk.shiftWrap = v.v[P_TSWRAP][0] != 0.0;
     const float r = rnd(2);  // mostly small jumps, now and then a big one

@@ -222,6 +222,7 @@ windows and hot edges throw streaks straight up or down the frame.
 | Timing Shift | The share of each exposure made while the film moves. 0 = off, 0.1 = a touch, 0.4 = heavy. Keyframe it to bring the fault in and out |
 | Streak Length | How far the film travels in that time, as a percentage of the frame height. 100 with Into Next Frame on gives streaks the full height of the picture |
 | Streak Falloff | 0 = each streak is even along its whole length. Higher = brightest at the light, fading away from it |
+| Ghost | How much of the streak is a second, faint picture instead: the frame caught where the film was before it moved, Streak Length away. 0 = all streak, 1 = all ghost. Around 0.3 gives streaks that end in a ghost |
 | Streak Direction | Up, Down, or Up & Down |
 | Cleanup | Keeps the darker parts of the picture from streaking. 0 = everything smears, a streaky veil over the whole frame. Higher = only lights and bright edges streak, and the rest of the picture is left exactly as it was |
 | Highlight Heat | How much hotter than the rest the brightest parts count as, in stops. Rec.709 footage has its highlights clipped, so this is what makes a lamp throw a long streak. Lower it for an even smear of the whole picture |
@@ -239,6 +240,8 @@ Two starting points:
 - **The full fault**: Timing Shift 0.35, Streak Length 100, Falloff 0.3,
   Cleanup 0, Jitter 0.5, Shake 1. The whole frame smears into long
   vertical lines with the picture showing through.
+- **Ghosting**: Timing Shift 0.3, Streak Length 15, Ghost 0.6, Jitter 1,
+  Shake 2. A doubled picture that comes and goes while the frame jumps.
 
 **Film**
 
