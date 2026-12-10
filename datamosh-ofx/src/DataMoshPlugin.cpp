@@ -54,7 +54,7 @@ namespace {
 // projects that already use it keep finding it.
 const char* const kPluginId = "com.lumpy.DataMosh";
 const char* const kGrouping = "Lumpy";
-const int kVersionMajor = 1, kVersionMinor = 7;
+const int kVersionMajor = 1, kVersionMinor = 8;
 
 const char* const kParamSetStart = "setStartHere";
 const char* const kParamLook = "look";
@@ -67,7 +67,7 @@ const int kBlockSizes[] = {8, 16, 32, 4, 64};
 // ---------------------------------------------------------------- parameters
 
 enum P {
-    P_MODE, P_START, P_LENGTH, P_CYCLE, P_SEED,
+    P_MODE, P_START, P_LENGTH, P_CYCLE, P_SEED, P_MOSHRES,
     P_MOTION, P_BLOCK, P_VARIETY, P_RANGE, P_SCALE, P_RESIDUAL, P_HEAL, P_SMOOTH,
     P_REPEAT, P_FREEZE, P_JBACK, P_JFWD, P_REVERSE, P_EVLEN, P_JDIST, P_EVERY,
     P_STUCK, P_SCATTER, P_STREAK, P_FLATTEN, P_HOLD,
@@ -125,6 +125,12 @@ const std::vector<PDef>& paramDefs() {
         {P_SEED, "seed", kInt, nullptr, "Seed",
          "Changes the random pattern of every glitch below. Same seed, same result.", 1, 0,
          1000000, 0, 100, false, {}},
+        {P_MOSHRES, "moshResolution", kChoice, nullptr, "Mosh Resolution",
+         "Size the mosh is worked out at. Full: every pixel. Half: half the width and height; at 4K a "
+         "mosh frame takes about half the time. Quarter: about a quarter of the time. Only the moshed "
+         "picture is made smaller and stretched back up, so it is softer; frames outside the mosh, and "
+         "the original under Mix, stay full size. Use Half or Quarter at 4K if the timeline stalls.",
+         0, 0, 2, 0, 2, false, {"Full", "Half (faster)", "Quarter (fastest)"}},
 
         // Motion
         {P_MOTION, "motionStyle", kChoice, "grpMotion", "Motion",
@@ -674,6 +680,12 @@ bool inMosh(const Params& p, int frame) {
     return frame >= s && frame < s + p.i(P_LENGTH);
 }
 
+// Mosh Resolution: how many times smaller each way the mosh is worked out.
+int moshShrink(const Params& p) {
+    static const int factors[] = {1, 2, 4};
+    return factors[std::min(std::max(p.i(P_MOSHRES), 0), 2)];
+}
+
 int blockPixels(const Params& p) {
     return kBlockSizes[std::min(std::max(p.i(P_BLOCK), 0), 4)];
 }
@@ -756,23 +768,46 @@ struct BuildInfo {
     bool tried = false, ok = false, usedCache = false, fromDisk = false, complete = true;
     // Where the time went, in milliseconds (for Show Diagnostics).
     double msFetch = 0, msMotion = 0, msStep = 0, msStore = 0, msLoad = 0, msTotal = 0;
-    int w = 0, h = 0;
+    int w = 0, h = 0;   // the size the mosh was worked out at
+    int shrink = 1;     // Mosh Resolution: that many times smaller than the frame
     int start = 0, from = 0;
     int refSource = 0;  // 0 missing, 1 from the host, 2 remembered
     int applied = 0, skipped = 0;
     int fromHost = 0, remembered = 0, missing = 0, gaveCurrent = 0;
 };
 
+// A copy of `f` made `factor` times smaller (Mosh Resolution) in `out`, which
+// then owns it. The fingerprint stays the full frame's: it says which picture
+// it is, whatever size it is used at.
+void shrinkFrame(const Frame& f, int factor, Frame& out) {
+    mosh::Image small;
+    if (&f != &out) small = std::move(out.own);  // (its memory, if any; not when it is the picture being read)
+    mosh::shrink(f.img, factor, small);
+    const OfxRectI bounds = f.bounds;
+    const uint64_t fp = f.fp;
+    const bool ok = f.ok;
+    out.release();
+    out.own = std::move(small);
+    out.img = mosh::ImageRef(out.own);
+    out.bounds = bounds;
+    out.fp = fp;
+    out.ok = ok;
+}
+
 // The source frames one build touches. The frame being rendered comes from
 // the host. Any other frame is asked of the host too, but if the host has
 // none, or answers with the frame being rendered instead, the copy this
-// instance remembered is used.
+// instance remembered is used. With a reduced Mosh Resolution every frame
+// handed out is a smaller copy (the host's image is let go at once, so less
+// is held); the full frame being rendered is kept too, for Mix.
 struct FrameCache {
     OfxImageClipHandle clip;
     Instance* in;
     int now;
     BuildInfo* info;
-    Frame cur;  // the frame being rendered
+    int factor;
+    Frame cur;       // the frame being rendered
+    Frame curSmall;  // (and made smaller, when factor > 1)
     std::list<std::pair<int, Frame>> items;  // others, most recent first (above the 3 a step uses at once)
     // The frame the mosh holds is pointed at for the whole build: when its
     // turn comes to leave `items` it is put aside here instead of let go.
@@ -780,14 +815,16 @@ struct FrameCache {
     std::list<std::pair<int, Frame>> aside;
     int lastSource = 0;
 
-    FrameCache(OfxImageClipHandle c, Instance* i, int t, BuildInfo* bi) : clip(c), in(i), now(t), info(bi) {
+    FrameCache(OfxImageClipHandle c, Instance* i, int t, BuildInfo* bi, int shrinkBy)
+        : clip(c), in(i), now(t), info(bi), factor(std::max(shrinkBy, 1)) {
         Stopwatch sw(info->msFetch);
         fetchFrame(clip, t, cur);
+        if (factor > 1 && cur.ok) shrinkFrame(cur, factor, curSmall);
     }
     const Frame* get(int t) {
         if (t == now) {
             lastSource = cur.ok ? 1 : 0;
-            return cur.ok ? &cur : nullptr;
+            return cur.ok ? (factor > 1 ? &curSmall : &cur) : nullptr;
         }
         for (auto it = items.begin(); it != items.end(); ++it)
             if (it->first == t) {
@@ -814,14 +851,23 @@ struct FrameCache {
         if (f.ok) {
             ++info->fromHost;
             lastSource = 1;
+            if (factor > 1) {
+                Stopwatch sw(info->msFetch);
+                shrinkFrame(f, factor, f);
+            }
             return &f;
         }
         for (auto& k : in->kept)
             if (k.first == t && k.second.ok &&
                 (!cur.ok || (k.second.img.w == cur.img.w && k.second.img.h == cur.img.h))) {
-                items.pop_front();  // (the empty placeholder)
                 ++info->remembered;
                 lastSource = 2;
+                if (factor > 1) {  // (the remembered frame is full size: a smaller copy in the placeholder)
+                    Stopwatch sw(info->msFetch);
+                    shrinkFrame(k.second, factor, f);
+                    return &f;
+                }
+                items.pop_front();  // (the empty placeholder)
                 return &k.second;
             }
         ++info->missing;
@@ -833,7 +879,15 @@ struct FrameCache {
     // stays remembered: the caller gets a copy.
     Frame take(const Frame* f) {
         if (!f) return Frame{};
-        if (f == &cur) return std::move(cur);
+        if (f == &cur || f == &curSmall) return std::move(cur);
+        if (factor > 1) {
+            // Any other frame is a smaller copy, no use as the full-size
+            // original: the caller gets which frame it was, but no picture.
+            Frame which;
+            which.bounds = f->bounds;
+            which.fp = f->fp;
+            return which;
+        }
         for (auto* l : {&items, &aside})
             for (auto& it : *l)
                 if (&it.second == f) return std::move(it.second);
@@ -890,7 +944,8 @@ mosh::MotionField motionFor(Instance* in, const Frame& cur, const Frame& prev, c
     mosh::MotionSettings ms = ms0;
     ms.coarse = coarseMotion(cur.img.w, cur.img.h);
     uint64_t key = hashMix(hashMix(hashMix(hashMix((ms.codec ? 3 : 1) + (ms.coarse ? 4 : 0), cur.fp), prev.fp), ms.block), ms.range);
-    key = hashDouble(hashMix(key, ms.seed), ms.variety);
+    // (The size too: the same frames at another Mosh Resolution are another field.)
+    key = hashMix(hashDouble(hashMix(key, ms.seed), ms.variety), (uint64_t(cur.img.w) << 32) | uint64_t(cur.img.h));
     for (auto it = in->motion.begin(); it != in->motion.end(); ++it) {
         if (it->first == key) {
             in->motion.splice(in->motion.begin(), in->motion, it);
@@ -1016,9 +1071,14 @@ void sameAsLastTime(Instance* in, uint64_t key, int t, std::shared_ptr<mosh::Ima
 // holds the untouched source frame at t (for Mix).
 bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t,
                double renderScale, std::shared_ptr<mosh::Image>& out, Frame& real, BuildInfo& info) {
+    // Block size and search range are in pixels of the full frame: at a
+    // reduced Mosh Resolution they shrink with the picture, so the blocks look
+    // the same size once it is stretched back up.
+    const int shrinkBy = moshShrink(p);
+    const double scale = renderScale / shrinkBy;
     mosh::MotionSettings ms;
-    ms.block = std::max(4, int(std::lround(blockPixels(p) * renderScale)));
-    ms.range = std::max(2, int(std::lround(p.i(P_RANGE) * renderScale)));
+    ms.block = std::max(4, int(std::lround(blockPixels(p) * scale)));
+    ms.range = std::max(2, int(std::lround(p.i(P_RANGE) * scale)));
     ms.variety = p.f(P_VARIETY);
     ms.codec = p.i(P_MOTION) == 0;
     ms.seed = uint32_t(p.i(P_SEED));
@@ -1051,7 +1111,8 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
 
     info.tried = true;
     info.start = info.from = S;
-    FrameCache fc(in->src, in, t, &info);
+    info.shrink = shrinkBy;
+    FrameCache fc(in->src, in, t, &info, shrinkBy);
     ScratchLoan loan;
     mosh::Scratch& sc = loan.sc;
 
@@ -1563,7 +1624,13 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     }
 
     const mosh::ImageRef m = haveMosh ? mosh::ImageRef(*moshed) : real.img;
-    const OfxRectI sb = real.ok ? real.bounds : OfxRectI{db.x1, db.y1, db.x1 + m.w, db.y1 + m.h};
+    // A mosh worked out at a reduced Mosh Resolution is stretched back up a
+    // row at a time as it is written out (a whole stretched copy would be
+    // another full frame of memory). mw x mh: its size once stretched.
+    const int grow = haveMosh ? std::max(info.shrink, 1) : 1;
+    const int mw = grow > 1 ? (real.ok ? real.img.w : db.x2 - db.x1) : m.w;
+    const int mh = grow > 1 ? (real.ok ? real.img.h : db.y2 - db.y1) : m.h;
+    const OfxRectI sb = real.ok ? real.bounds : OfxRectI{db.x1, db.y1, db.x1 + mw, db.y1 + mh};
     const float mix = haveMosh ? float(p.v[P_MIX]) : 0.f;
 
     const int x1 = std::max(win.x1, db.x1), x2 = std::min(win.x2, db.x2);
@@ -1574,10 +1641,20 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
                                             std::ptrdiff_t(y - db.y1) * dstRowBytes) +
                    size_t(x1 - db.x1) * 4;
         const int sy = y - sb.y1;
-        const float* mrow = sy >= 0 && sy < m.h ? m.row(sy) : nullptr;
+        const float* mrow = nullptr;
+        if (sy >= 0 && sy < mh) {
+            if (grow > 1) {
+                thread_local std::vector<float> stretched;
+                stretched.resize(size_t(mw) * 4);
+                mosh::enlargeRow(m, grow, sy, mw, stretched.data());
+                mrow = stretched.data();
+            } else {
+                mrow = m.row(sy);
+            }
+        }
         const float* rrow = real.ok && sy >= 0 && sy < real.img.h ? real.img.row(sy) : nullptr;
         // Nearly always both pictures cover the whole row: one plain loop then.
-        if (mrow && rrow && x1 < x2 && x1 >= sb.x1 && x2 - sb.x1 <= m.w && x2 - sb.x1 <= real.img.w) {
+        if (mrow && rrow && x1 < x2 && x1 >= sb.x1 && x2 - sb.x1 <= mw && x2 - sb.x1 <= real.img.w) {
             const float* mp = mrow + size_t(x1 - sb.x1) * 4;
             const float* rp = rrow + size_t(x1 - sb.x1) * 4;
             for (size_t i = 0, n = size_t(x2 - x1) * 4; i < n; ++i) d[i] = rp[i] + (mp[i] - rp[i]) * mix;
@@ -1585,7 +1662,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         }
         for (int x = x1; x < x2; ++x, d += 4) {
             const int sx = x - sb.x1;
-            const float* mp = mrow && sx >= 0 && sx < m.w ? mrow + size_t(sx) * 4 : nullptr;
+            const float* mp = mrow && sx >= 0 && sx < mw ? mrow + size_t(sx) * 4 : nullptr;
             const float* rp = rrow && sx >= 0 && sx < real.img.w ? rrow + size_t(sx) * 4 : nullptr;
             for (int k = 0; k < 4; ++k) {
                 float mv = mp ? mp[k] : 0.f;
@@ -1628,6 +1705,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
                 lines.push_back("HOST GAVE THE CURRENT FRAME " + std::to_string(info.gaveCurrent) + " TIMES");
             auto ms = [](double v) { return std::to_string(int(std::lround(v))); };
             lines.push_back("TIME " + ms(info.msTotal) + " MS AT " + std::to_string(info.w) + "X" + std::to_string(info.h) +
+                            (info.shrink > 1 ? " (1/" + std::to_string(info.shrink) + ")" : std::string()) +
                             ":  FRAMES FROM HOST " + ms(info.msFetch) + "  MOTION " + ms(info.msMotion) + "  MOSH " +
                             ms(info.msStep) + "  SAVE " + ms(info.msStore) + "  LOAD " + ms(info.msLoad));
         } else if (armsMosh(p, frame)) {

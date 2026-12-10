@@ -70,6 +70,7 @@ Mix are left alone.
 | Mosh Length | Frames until the picture cleans up |
 | Re-mosh Every | 0 = mosh once. Otherwise the mosh restarts every N frames from Mosh Start: it cleans up, then breaks again |
 | Seed | Changes the random pattern of every glitch; the same seed always gives the same result |
+| Mosh Resolution | Full, Half or Quarter: the size the mosh is worked out at. Half and Quarter are faster and use less memory and disk; the mosh is stretched back up, so it is a little softer. Only the mosh changes: frames outside it, and the original under Mix, stay full size. See "4K, and when it's slow" |
 | Mix | Blend with the original (this is the only animatable control) |
 
 **Motion**
@@ -198,6 +199,25 @@ Resolve's own cost for those frames comes on top.
   seconds, and Resolve waits for it. Playing through from before Mosh Start
   costs one step per frame instead, and frames you have already seen come
   back from the disk store.
+- **Mosh Resolution: Half or Quarter.** The mosh is worked out on a smaller
+  copy of each frame and stretched back up; everything else stays full
+  size. Block size and search range shrink with it, so the blocks look the
+  same size. Half is a little softer than Full, Quarter softer again, and
+  the blocks fall in slightly different places, so pick it before you
+  fine-tune the look. Measured on real 4K footage (an M1 Max, in the test
+  host), parking 35 frames into a mosh from cold:
+
+  | Mosh Resolution | Time to show the frame | Per step (average) |
+  | --- | --- | --- |
+  | Full | 2.8 s | about 80 ms |
+  | Half | 1.5 s | about 45 ms |
+  | Quarter | 0.8 s | about 22 ms |
+
+  Half doesn't halve the motion search, because at 4K Full already finds
+  the motion on a half-size copy; the moshing itself is nearly four times
+  faster. A mosh frame kept on disk is a quarter the size at Half, a
+  sixteenth at Quarter. You can leave Half on for delivery if the softness
+  doesn't show, or switch back to Full for the final render.
 - **Work at half resolution, deliver at full.** In Resolve: Playback >
   Timeline Proxy Resolution > Half (or Quarter). The plugin gets a half-size
   picture and does a quarter of the work (measured: 134 ms a step instead
@@ -212,7 +232,8 @@ Resolve's own cost for those frames comes on top.
 
 **Show Diagnostics** prints a TIME line: how long the frame took and where
 it went (frames from the host, motion, mosh, saving to disk, loading from
-it), and the size of the picture the plugin was given.
+it), and the size the mosh was worked out at: "(1/2)" or "(1/4)" after it
+means Mosh Resolution is Half or Quarter.
 
 ## Memory
 
@@ -264,6 +285,8 @@ ctest --test-dir build --output-on-failure
 - `tools/motion_check`: checks that Codec motion follows a 2.5-pixel slide
   to within a quarter pixel everywhere, a flat patch included, with and
   without Block Variety (and that Raw Blocks doesn't).
+- `tools/resize_check`: checks the shrinking and stretching behind Mosh
+  Resolution: averages, no NaN let through, and nothing shifted.
 - `tools/mosh_cli`: runs the engine on raw video piped through ffmpeg, for
   previewing settings outside Resolve:
 

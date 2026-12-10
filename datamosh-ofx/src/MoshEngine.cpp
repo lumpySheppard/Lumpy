@@ -72,6 +72,63 @@ void copyImage(const ImageRef& src, Image& dst) {
     for (int y = 0; y < src.h; ++y) std::memcpy(dst.row(y), src.row(y), rowFloats * sizeof(float));
 }
 
+void shrink(const ImageRef& src, int factor, Image& dst) {
+    if (factor <= 1 || src.empty()) {
+        copyImage(src, dst);
+        return;
+    }
+    const int w = (src.w + factor - 1) / factor, h = (src.h + factor - 1) / factor;
+    if (dst.w != w || dst.h != h || dst.px.size() != size_t(w) * size_t(h) * 4) dst = Image(w, h);
+    parallelFor(h, [&](int y) {
+        float* o = dst.row(y);
+        const int y0 = y * factor, y1 = std::min(src.h, y0 + factor);
+        for (int x = 0; x < w; ++x, o += 4) {
+            const int x0 = x * factor, x1 = std::min(src.w, x0 + factor);
+            float sum[4] = {0.f, 0.f, 0.f, 0.f};
+            int n[4] = {0, 0, 0, 0};
+            for (int sy = y0; sy < y1; ++sy) {
+                const float* s = src.row(sy) + size_t(x0) * 4;
+                for (int sx = x0; sx < x1; ++sx, s += 4)
+                    for (int c = 0; c < 4; ++c)
+                        if (std::isfinite(s[c])) {
+                            sum[c] += s[c];
+                            ++n[c];
+                        }
+            }
+            for (int c = 0; c < 4; ++c) o[c] = n[c] ? sum[c] / float(n[c]) : 0.f;
+        }
+    });
+}
+
+void enlargeRow(const ImageRef& src, int factor, int y, int outW, float* out) {
+    if (src.empty() || outW <= 0) return;
+    const float inv = 1.f / float(std::max(factor, 1));
+    // Pixel centres: output pixel x sits at (x + 0.5) / factor - 0.5 in src.
+    auto at = [&](int i, int n, int& i0, int& i1, float& f) {
+        const float p = std::min(std::max((float(i) + 0.5f) * inv - 0.5f, 0.f), float(n - 1));
+        i0 = int(p);
+        i1 = std::min(i0 + 1, n - 1);
+        f = p - float(i0);
+    };
+    int ya, yb, xa, xb;
+    float fy, fx;
+    at(y, src.h, ya, yb, fy);
+    const float* ra = src.row(ya);
+    const float* rb = src.row(yb);
+    for (int x = 0; x < outW; ++x, out += 4) {
+        at(x, src.w, xa, xb, fx);
+        const float* a0 = ra + size_t(xa) * 4;
+        const float* a1 = ra + size_t(xb) * 4;
+        const float* b0 = rb + size_t(xa) * 4;
+        const float* b1 = rb + size_t(xb) * 4;
+        for (int c = 0; c < 4; ++c) {
+            const float top = a0[c] + (a1[c] - a0[c]) * fx;
+            const float bot = b0[c] + (b1[c] - b0[c]) * fx;
+            out[c] = top + (bot - top) * fy;
+        }
+    }
+}
+
 namespace {
 
 // ------------------------------------------------------------ randomness

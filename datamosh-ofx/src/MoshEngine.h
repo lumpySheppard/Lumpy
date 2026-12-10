@@ -64,6 +64,17 @@ struct ImageRef {
 // A copy of `src` in `dst`, reusing dst's memory if it is already the size.
 void copyImage(const ImageRef& src, Image& dst);
 
+// For moshing at a reduced size (Mosh Resolution). shrink() makes `src`
+// `factor` times smaller each way (rounding up): each pixel is the average of
+// the factor x factor pixels it stands for. A pixel that isn't a number (NaN
+// or infinite) is left out of the average, so it can't spread; a block with
+// none fit to use comes out black. factor 1 is a plain copy.
+void shrink(const ImageRef& src, int factor, Image& dst);
+// Row y of `src` made `factor` times bigger again, `outW` pixels (outW * 4
+// floats) into `out`: smooth (bilinear) in between, lined up with shrink() so
+// a picture that went down and back up stays where it was.
+void enlargeRow(const ImageRef& src, int factor, int y, int outW, float* out);
+
 struct Block {
     int x, y, size;
 };
