@@ -221,10 +221,11 @@ windows and hot edges throw streaks straight up or down the frame.
 | --- | --- |
 | Timing Shift | The share of each exposure made while the film moves. 0 = off, 0.1 = a touch, 0.4 = heavy. Keyframe it to bring the fault in and out |
 | Streak Length | How far the film travels in that time, as a percentage of the frame height. 100 with Into Next Frame on gives streaks the full height of the picture |
-| Streak Falloff | 0 = each streak is even along its whole length. Higher = brightest at the light, fading away from it |
+| Streak Falloff | 0 = each streak is even along its length, easing out at the far end. Higher = brightest at the light, fading away from it |
+| Streak Softness | How soft the streaks are across their length, as a percentage of the frame width. Light that strong spreads in the film, so a real streak is a soft glowing column. 0 = hairlines, one for every bright pixel |
 | Ghost | How much of the streak is a second, faint picture instead: the frame caught where the film was before it moved, Streak Length away. 0 = all streak, 1 = all ghost. Around 0.3 gives streaks that end in a ghost |
 | Streak Direction | Up, Down, or Up & Down |
-| Cleanup | Keeps the darker parts of the picture from streaking. 0 = everything smears, a streaky veil over the whole frame. Higher = only lights and bright edges streak, and the rest of the picture is left exactly as it was |
+| Cleanup | Keeps the darker parts of the picture from streaking (default 0.3). 0 = everything smears, a streaky veil over the whole frame. Higher = only lights and bright edges streak, and the rest of the picture is left exactly as it was |
 | Highlight Heat | How much hotter than the rest the brightest parts count as, in stops. Rec.709 footage has its highlights clipped, so this is what makes a lamp throw a long streak. Lower it for an even smear of the whole picture |
 | Jitter | Frame-to-frame randomness in the amount and length: the fault coming and going |
 | Shake | The whole frame jumping out of register, up and down, as a percentage of the frame height. Works with Timing Shift at 0 too |
@@ -235,8 +236,9 @@ blooms and rolls off like the rest of the picture and builds with the
 flash. It looks best with Exposure set to Film Negative.
 
 Two starting points:
-- **Lights only**: Timing Shift 0.15, Streak Length 30–50, Falloff 2,
-  Cleanup 0.3. Lamps and windows throw a streak; the picture stays clean.
+- **Lights only**: Timing Shift 0.25, Streak Length 60, Cleanup 0.6, the
+  rest as it comes. The brightest things throw a soft column of light up
+  the frame; the picture stays clean.
 - **The full fault**: Timing Shift 0.35, Streak Length 100, Falloff 0.3,
   Cleanup 0, Jitter 0.5, Shake 1. The whole frame smears into long
   vertical lines with the picture showing through.

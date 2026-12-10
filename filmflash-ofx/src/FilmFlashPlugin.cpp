@@ -44,7 +44,7 @@ enum P {
     P_SPEEDUP, P_MAXSPEED, P_BLUR, P_SHUTTER, P_MAXBLUR,
     P_DIAG, P_HANDLES, P_SPEEDCURVE, P_RAMP,
     P_CRANK, P_CRANKRAND, P_CRANKTURN, P_CRANKWANDER, P_CRANKEXP, P_CRANKSPEED,
-    P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP, P_TSFALL, P_TSCLEAN, P_TSGHOST,
+    P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP, P_TSFALL, P_TSCLEAN, P_TSGHOST, P_TSSOFT,
     P_COUNT
 };
 enum PType { kDbl, kInt, kChoice, kRGB, kBool };
@@ -195,9 +195,15 @@ const std::vector<PDef>& defs() {
          "How far the film travels in that time, as a percentage of the frame height.", {50}, 0,
          100, 0, 100, {}},
         {P_TSFALL, "shiftFalloff", kDbl, kBoth, "grpShift", "Streak Falloff",
-         "0 = each streak is even along its whole length (the film moving at a steady speed). "
-         "Higher = brightest at the light and fading away from it (the film coming to rest).",
-         {1}, 0, 6, 0, 4, {}},
+         "0 = each streak is even along its length, easing out at the far end (the film moving "
+         "at a steady speed). Higher = brightest at the light and fading away from it (the "
+         "film coming to rest).",
+         {0.5}, 0, 6, 0, 4, {}},
+        {P_TSSOFT, "shiftSoftness", kDbl, kBoth, "grpShift", "Streak Softness",
+         "How soft the streaks are across their length, as a percentage of the frame width. "
+         "Light that strong spreads in the film, so a real streak is a soft glowing column. "
+         "0 = hairlines, one for every bright pixel.",
+         {0.3}, 0, 3, 0, 1.5, {}},
         {P_TSGHOST, "shiftGhost", kDbl, kBoth, "grpShift", "Ghost",
          "How much of the streak is a second, faint picture instead: the frame caught where "
          "the film was before it moved, Streak Length away. 0 = all streak, 1 = all ghost.",
@@ -208,7 +214,7 @@ const std::vector<PDef>& defs() {
          "Keeps the darker parts of the picture from streaking. 0 = everything smears, a veil "
          "over the whole frame. Higher = only lights and bright edges streak and the rest "
          "stays clean.",
-         {0}, 0, 1, 0, 1, {}},
+         {0.3}, 0, 1, 0, 1, {}},
         {P_TSHI, "shiftHighlights", kDbl, kBoth, "grpShift", "Highlight Heat",
          "How much hotter than the rest the brightest parts of the picture count as, in "
          "stops. Higher: lamps and windows throw long bright streaks. Lower: an even smear "
@@ -359,7 +365,7 @@ uint64_t mix64(uint64_t x);
 bool shiftOn(const Values& v) { return v.v[P_TSHIFT][0] > 0.0 || v.v[P_TSSHAKE][0] > 0.0; }
 
 // The timing shift for one frame of a picture `height` pixels tall.
-void shiftFor(const Values& v, int frame, int height, flash::Look& lk) {
+void shiftFor(const Values& v, int frame, int width, int height, flash::Look& lk) {
     if (!shiftOn(v)) return;
     auto rnd = [&](int which) {  // -1 .. 1, different for every frame
         const uint64_t h = mix64(mix64(uint64_t(v.v[P_SEED][0]) + 7919u * uint64_t(which + 1)) ^
@@ -374,6 +380,7 @@ void shiftFor(const Values& v, int frame, int height, flash::Look& lk) {
     lk.shiftFalloff = v.f(P_TSFALL);
     lk.shiftCleanup = v.f(P_TSCLEAN);
     lk.shiftGhost = v.f(P_TSGHOST);
+    lk.shiftSoften = v.f(P_TSSOFT) / 100.f * float(width);
     lk.shiftHighlights = v.f(P_TSHI);
     lk.shiftWrap = v.v[P_TSWRAP][0] != 0.0;
     const float r = rnd(2);  // mostly small jumps, now and then a big one
@@ -1075,7 +1082,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
 
     const int width = haveA ? a.w : b.w;
     lk.halationRadius = v.f(P_HALSIZE) / 100.f * float(width);
-    shiftFor(v, int(std::lround(t)), haveA ? a.h : b.h, lk);
+    shiftFor(v, int(std::lround(t)), width, haveA ? a.h : b.h, lk);
     if (haveA) flash::render(a, pl.stops, lk, a);
     if (haveB) flash::render(b, pl.stops, lk, b);
     const float wb = haveA && haveB ? pl.toWeight : (haveB ? 1.f : 0.f);

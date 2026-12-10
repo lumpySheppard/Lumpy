@@ -144,104 +144,147 @@ inline float enc(const Curve& c, float l, int encoding) {
     return c.enc[size_t(i)] + (c.enc[size_t(i) + 1] - c.enc[size_t(i)]) * (f - float(i));
 }
 
+// Moves the whole picture `roll` rows (wrapping round), in place.
+void rollRows(Image& im, int roll) {
+    const int w = im.w, h = im.h;
+    roll = ((roll % h) + h) % h;
+    if (!roll) return;
+    const int B = 16;  // columns at a time, so the rows are read in runs
+    parallelFor((w + B - 1) / B, [&](int blk) {
+        const int x0 = blk * B, nb = std::min(B, w - x0) * 4;
+        std::vector<float> col(size_t(h) * nb);
+        for (int y = 0; y < h; ++y) std::copy_n(im.row(y) + size_t(x0) * 4, nb, col.data() + size_t(y) * nb);
+        for (int y = 0; y < h; ++y)
+            std::copy_n(col.data() + size_t(((y - roll) % h + h) % h) * nb, nb, im.row(y) + size_t(x0) * 4);
+    });
+}
+
 // Timing shift, on the exposure (the RGB of `im`, alpha untouched). For a
 // share `amount` of the time the shutter is open the film is still moving,
 // so that share of the light is drawn out along the film's travel, `length`
-// pixels. The rest of the exposure is sharp. `falloff` 0 spreads it evenly
-// (the film at a steady speed); higher piles it up near where the film stops
-// and fades it with distance. `cleanup` keeps the darker parts of the picture
-// from streaking at all, so only lights and bright edges do. `dir` = +1
-// streaks toward higher rows, -1 lower, 0 both. `roll` moves the whole frame.
-// `ghost` is the share of the moving light that lands in one place, at the
-// far end of the travel (the film waiting there before it moves): a faint
-// second picture, `length` away, instead of a streak.
+// pixels. The rest of the exposure is sharp.
+//   falloff  0 spreads the light evenly along the travel (the film at a
+//            steady speed); higher piles it up near where the film stops and
+//            fades it with distance. Either way it eases out at the far end.
+//   cleanup  keeps the darker parts of the picture from streaking at all.
+//   dir      +1 streaks toward higher rows, -1 lower, 0 both.
+//   ghost    the share of the moving light that lands in one place, at the far
+//            end of the travel (the film waiting there before it moves): a
+//            faint second picture instead of a streak.
+//   soften   the streaks' softness across the travel, in pixels. Light that
+//            strong spreads in the emulsion, so a real streak is a soft column,
+//            not a bundle of hairlines. The streaks are worked out at 1/soften
+//            of the picture's width, which is also what keeps them cheap.
+//   roll     moves the whole frame first.
 void timingShift(Image& im, float amount, int length, int dir, float cap, bool wrap, int roll, float falloff,
-                 float cleanup, float ghost) {
+                 float cleanup, float ghost, float soften) {
     const int w = im.w, h = im.h;
+    rollRows(im, roll);
     const int L = std::min(std::max(length, 0), h);
     const float f = L >= 1 ? std::min(std::max(amount, 0.f), 1.f) : 0.f;
-    roll = ((roll % h) + h) % h;
-    if (f <= 0.f && roll == 0) return;
+    if (f <= 0.f) return;
     const double fall = std::max(double(falloff), 0.0);
     const bool even = fall < 1e-4;
-    const double r = (L >= 1 && !even) ? std::exp(-fall / L) : 1.0;
-    const double rTail = even ? 1.0 : std::pow(r, L + 1);
-    const double norm = L < 1 ? 1.0 : even ? double(L) : r * (1.0 - std::pow(r, L)) / (1.0 - r);
+    const double r = even ? 1.0 : std::exp(-fall / L);
     const float gh = std::min(std::max(ghost, 0.f), 1.f);
-    const float gain = f * (1.f - gh) / float(norm) * (dir == 0 ? 0.5f : 1.f);
-    const float ghostGain = f * gh * (dir == 0 ? 0.5f : 1.f);
+    const float each = dir == 0 ? 0.5f : 1.f;
+    const float ghostGain = f * gh * each;
+    // The travel doesn't end at a line: four lengths, the longest the full one.
+    const int kTaper = 4;
+    int lens[kTaper];
+    double tails[kTaper];
+    float gains[kTaper];
+    for (int j = 0; j < kTaper; ++j) {
+        lens[j] = std::max(1, int(std::lround(L * (0.64 + 0.12 * j))));
+        tails[j] = even ? 1.0 : std::pow(r, lens[j] + 1);
+        const double norm = even ? double(lens[j]) : r * (1.0 - std::pow(r, lens[j])) / (1.0 - r);
+        gains[j] = f * (1.f - gh) / float(norm) * each / float(kTaper);
+    }
     // Cleanup: how bright (0..1 on the film's curve) a thing must be to streak.
     const float keyLo = 0.9f * std::min(std::max(cleanup, 0.f), 1.f), keyHi = keyLo + 0.25f;
-    const int B = 16;  // columns at a time, so the rows are read in runs
-    parallelFor((w + B - 1) / B, [&](int blk) {
-        const int x0 = blk * B, nb = std::min(B, w - x0) * 3;
-        std::vector<float> col(size_t(h) * nb);  // this block as it was (after the roll)
-        std::vector<float> lit(f > 0.f ? size_t(h) * nb : 0);  // the light in it that can streak
-        std::vector<float> add(f > 0.f ? size_t(h) * nb : 0, 0.f);  // the streaks
-        std::vector<float> keys(keyLo > 0.f && f > 0.f ? size_t(h) * (nb / 3) : 0);  // how much of each pixel streaks
-        std::vector<double> acc(static_cast<size_t>(nb), 0.0);
-        for (int y = 0; y < h; ++y) {
-            const float* s = im.row(((y - roll) % h + h) % h) + size_t(x0) * 4;
-            float* c = col.data() + size_t(y) * nb;
-            for (int k = 0, q = 0; k < nb; k += 3, q += 4) {
-                c[k] = s[q];
-                c[k + 1] = s[q + 1];
-                c[k + 2] = s[q + 2];
-                if (f <= 0.f) continue;
-                float* l = lit.data() + size_t(y) * nb + k;
-                float key = 1.f;
-                if (keyLo > 0.f) {
-                    const float Y = std::max(0.2126f * c[k] + 0.7152f * c[k + 1] + 0.0722f * c[k + 2], 0.f);
-                    key = smoothstep(keyLo, keyHi, Y / (1.f + Y));
-                    keys[size_t(y) * (nb / 3) + k / 3] = key;
-                }
-                for (int ch = 0; ch < 3; ++ch) l[ch] = std::min(std::max(c[k + ch], 0.f), cap) * key;
+    auto keyOf = [&](const float* c) {
+        if (keyLo <= 0.f) return 1.f;
+        const float Y = std::max(0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], 0.f);
+        return smoothstep(keyLo, keyHi, Y / (1.f + Y));
+    };
+
+    // 1. The light that can streak, in cells F pixels wide.
+    const int F = std::min(std::max(int(std::lround(soften)), 1), 32);
+    const int lw = (w + F - 1) / F;
+    std::vector<float> layer(size_t(lw) * h * 3);
+    parallelFor(h, [&](int y) {
+        const float* s = im.row(y);
+        float* l = layer.data() + size_t(y) * lw * 3;
+        for (int cx = 0; cx < lw; ++cx) {
+            float sum[3] = {0, 0, 0};
+            const int xa = cx * F, xb = std::min(w, xa + F);
+            for (int x = xa; x < xb; ++x) {
+                const float* c = s + size_t(x) * 4;
+                const float key = keyOf(c);
+                for (int ch = 0; ch < 3; ++ch) sum[ch] += std::min(std::max(c[ch], 0.f), cap) * key;
             }
+            for (int ch = 0; ch < 3; ++ch) l[cx * 3 + ch] = sum[ch] / float(xb - xa);
         }
-        if (f > 0.f)
-            for (int pass = 0; pass < (dir == 0 ? 2 : 1); ++pass) {
-                // Walk along the film's travel: i counts rows in that direction.
-                const bool rising = dir == 0 ? pass == 0 : dir > 0;
-                auto rowOf = [&](int i) { return rising ? i : h - 1 - i; };
-                auto src = [&](int i, int k) -> float {
-                    if (i < 0 || i >= h) {
-                        if (!wrap) return 0.f;
-                        i = ((i % h) + h) % h;
-                    }
-                    return lit[size_t(rowOf(i)) * nb + k];
-                };
+    });
+
+    // 2. Draw it out along the travel, a few columns of cells at a time.
+    const int B = 16;
+    parallelFor((lw + B - 1) / B, [&](int blk) {
+        const int c0 = blk * B, nb = std::min(B, lw - c0) * 3;
+        std::vector<float> lit(size_t(h) * nb), add(size_t(h) * nb, 0.f);
+        std::vector<double> acc(static_cast<size_t>(nb), 0.0);
+        for (int y = 0; y < h; ++y)
+            std::copy_n(layer.data() + (size_t(y) * lw + c0) * 3, nb, lit.data() + size_t(y) * nb);
+        for (int pass = 0; pass < (dir == 0 ? 2 : 1); ++pass) {
+            // Walk along the film's travel: i counts rows in that direction.
+            const bool rising = dir == 0 ? pass == 0 : dir > 0;
+            auto rowOf = [&](int i) { return rising ? i : h - 1 - i; };
+            auto src = [&](int i, int k) -> float {
+                if (i < 0 || i >= h) {
+                    if (!wrap) return 0.f;
+                    i = ((i % h) + h) % h;
+                }
+                return lit[size_t(rowOf(i)) * nb + k];
+            };
+            for (int j = 0; j < kTaper; ++j) {
+                const int Lj = lens[j];
+                if (gains[j] <= 0.f) break;
                 for (int k = 0; k < nb; ++k) {
                     double a = 0.0, rd = r;
-                    for (int d = 1; d <= L; ++d, rd *= r) a += rd * src(-d, k);
+                    for (int d = 1; d <= Lj; ++d, rd *= r) a += rd * src(-d, k);
                     acc[size_t(k)] = a;
                 }
                 for (int i = 0; i < h; ++i) {
                     float* ad = add.data() + size_t(rowOf(i)) * nb;
                     for (int k = 0; k < nb; ++k) {
-                        ad[k] += gain * float(acc[size_t(k)]) + (ghostGain > 0.f ? ghostGain * src(i - L, k) : 0.f);
-                        acc[size_t(k)] = std::max(0.0, r * (acc[size_t(k)] + src(i, k)) - rTail * src(i - L, k));
+                        ad[k] += gains[j] * float(acc[size_t(k)]);
+                        acc[size_t(k)] = std::max(0.0, r * (acc[size_t(k)] + src(i, k)) - tails[j] * src(i - Lj, k));
                     }
                 }
             }
-        for (int y = 0; y < h; ++y) {
-            float* o = im.row(y) + size_t(x0) * 4;
-            const float* c = col.data() + size_t(y) * nb;
-            for (int k = 0; k < nb; ++k) {
-                const int q = (k / 3) * 4 + k % 3;
-                if (f <= 0.f) {
-                    o[q] = c[k];
-                    continue;
+            if (ghostGain > 0.f)
+                for (int i = 0; i < h; ++i) {
+                    float* ad = add.data() + size_t(rowOf(i)) * nb;
+                    for (int k = 0; k < nb; ++k) ad[k] += ghostGain * src(i - L, k);
                 }
-                // What doesn't streak keeps all of its exposure.
-                const float share = keys.empty() ? f : f * keys[size_t(y) * (nb / 3) + k / 3];
-                o[q] = (1.f - share) * c[k] + add[size_t(y) * nb + k];
-            }
         }
-        if (roll)  // alpha moves with the picture
-            for (int x = x0; x < x0 + nb / 3; ++x) {
-                for (int y = 0; y < h; ++y) col[size_t(y)] = im.row(y)[size_t(x) * 4 + 3];
-                for (int y = 0; y < h; ++y) im.row(y)[size_t(x) * 4 + 3] = col[size_t(((y - roll) % h + h) % h)];
-            }
+        for (int y = 0; y < h; ++y)
+            std::copy_n(add.data() + size_t(y) * nb, nb, layer.data() + (size_t(y) * lw + c0) * 3);
+    });
+
+    // 3. The sharp part of the exposure, plus the streaks. What doesn't
+    // streak keeps all of its exposure.
+    parallelFor(h, [&](int y) {
+        float* o = im.row(y);
+        const float* l = layer.data() + size_t(y) * lw * 3;
+        for (int x = 0; x < w; ++x, o += 4) {
+            const float fx = std::min(std::max((float(x) + 0.5f) / float(F) - 0.5f, 0.f), float(lw - 1));
+            const int i0 = std::min(int(fx), lw - 1), i1 = std::min(i0 + 1, lw - 1);
+            const float t = fx - float(i0);
+            const float share = f * keyOf(o);
+            for (int ch = 0; ch < 3; ++ch)
+                o[ch] = (1.f - share) * o[ch] + l[i0 * 3 + ch] + (l[i1 * 3 + ch] - l[i0 * 3 + ch]) * t;
+        }
     });
 }
 
@@ -350,7 +393,7 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
     if (shift)
         timingShift(out, lk.shiftAmount, int(std::lround(lk.shiftLength)), lk.shiftDirection * lk.upSign,
                     std::exp2(lk.shiftHighlights), lk.shiftWrap, lk.shiftRoll * lk.upSign, lk.shiftFalloff,
-                    lk.shiftCleanup, lk.shiftGhost);
+                    lk.shiftCleanup, lk.shiftGhost, lk.shiftSoften);
 
     // Pass 2: halation. Bright areas (past the middle of the curve) bloom
     // through the base and come back mostly in the red layer.

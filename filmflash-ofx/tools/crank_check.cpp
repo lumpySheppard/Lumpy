@@ -142,8 +142,17 @@ int main() {
         lk.shiftFalloff = 0.f;
         Image flat = lamp(w, h, lx, ly);
         render(flat, 0.f, lk, flat);
-        check(std::fabs(at(flat, ly - 10) - at(flat, ly - 50)) < 0.01f && at(flat, ly - 50) > 0.2f,
-              "Falloff 0: the streak is even along its length");
+        check(std::fabs(at(flat, ly - 10) - at(flat, ly - 30)) < 0.01f && at(flat, ly - 30) > 0.2f &&
+                  at(flat, ly - 50) < at(flat, ly - 30) - 0.02f && at(flat, ly - 50) > 0.1f,
+              "Falloff 0: the streak is even along its length, easing out at the far end");
+
+        lk.shiftSoften = 8.f;
+        Image softS = lamp(w, h, lx, ly);
+        render(softS, 0.f, lk, softS);
+        lk.shiftSoften = 1.f;
+        check(softS.row(ly - 20)[size_t(lx + 6) * 4] > 0.08f && softS.row(ly - 20)[size_t(lx + 6) * 4] < at(softS, ly - 20) &&
+                  flat.row(ly - 20)[size_t(lx + 6) * 4] < 0.06f,
+              "Streak Softness: the streak is a soft column, wider than the light");
         lk.shiftFalloff = 1.f;
 
         // Ghost: the light again, once, at the far end of the travel.
