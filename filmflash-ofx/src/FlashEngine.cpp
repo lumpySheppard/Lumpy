@@ -159,10 +159,11 @@ void rollRows(Image& im, int roll) {
     });
 }
 
-// Timing shift, on the exposure (the RGB of `im`, alpha untouched). For a
-// share `amount` of the time the shutter is open the film is still moving,
-// so that share of the light is drawn out along the film's travel, `length`
-// pixels. The rest of the exposure is sharp.
+// Timing shift, on the exposure (the RGB of `im`, alpha untouched). While
+// the shutter is open the film is still moving for a time, so light is drawn
+// out along the film's travel, `length` pixels: `amount` is how much, as a
+// share of a full exposure. The sharp picture keeps its exposure (a camera
+// with this fault is exposed for the picture, and the streaks come on top).
 //   falloff  0 spreads the light evenly along the travel (the film at a
 //            steady speed); higher piles it up near where the film stops and
 //            fades it with distance. Either way it eases out at the far end.
@@ -272,8 +273,7 @@ void timingShift(Image& im, float amount, int length, int dir, float cap, bool w
             std::copy_n(add.data() + size_t(y) * nb, nb, layer.data() + (size_t(y) * lw + c0) * 3);
     });
 
-    // 3. The sharp part of the exposure, plus the streaks. What doesn't
-    // streak keeps all of its exposure.
+    // 3. The picture, plus the streaks.
     parallelFor(h, [&](int y) {
         float* o = im.row(y);
         const float* l = layer.data() + size_t(y) * lw * 3;
@@ -281,9 +281,7 @@ void timingShift(Image& im, float amount, int length, int dir, float cap, bool w
             const float fx = std::min(std::max((float(x) + 0.5f) / float(F) - 0.5f, 0.f), float(lw - 1));
             const int i0 = std::min(int(fx), lw - 1), i1 = std::min(i0 + 1, lw - 1);
             const float t = fx - float(i0);
-            const float share = f * keyOf(o);
-            for (int ch = 0; ch < 3; ++ch)
-                o[ch] = (1.f - share) * o[ch] + l[i0 * 3 + ch] + (l[i1 * 3 + ch] - l[i0 * 3 + ch]) * t;
+            for (int ch = 0; ch < 3; ++ch) o[ch] += l[i0 * 3 + ch] + (l[i1 * 3 + ch] - l[i0 * 3 + ch]) * t;
         }
     });
 }

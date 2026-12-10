@@ -124,7 +124,7 @@ int main() {
         check(at(up, ly - 10) > at(up, ly - 30), "brightest next to the light");
         check(std::fabs(at(up, ly + 20) - 0.05f) < 0.01f && std::fabs(at(up, ly - 80) - 0.05f) < 0.01f,
               "nothing below the light, nothing past the streak's length");
-        check(at(up, ly) < 0.999f && at(up, ly) > 0.9f, "the light itself stays (a little less exposed)");
+        check(at(up, ly) > 0.99f, "the light itself keeps its exposure");
         check(std::fabs(up.row(ly - 10)[size_t(lx + 10) * 4] - 0.05f) < 0.01f, "the streak is straight");
 
         lk.shiftDirection = -1;

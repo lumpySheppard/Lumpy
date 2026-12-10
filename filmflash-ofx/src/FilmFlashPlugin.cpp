@@ -187,12 +187,12 @@ const std::vector<PDef>& defs() {
 
         {P_TSHIFT, "timingShift", kDbl, kBoth, "grpShift", "Timing Shift",
          "The shutter out of step with the film: the film is still moving for part of each "
-         "exposure, so lights and bright edges streak up or down the frame. This is the "
-         "share of the exposure made while the film moves. 0 = off, 0.1 = a touch, 0.4 = "
-         "heavy.",
+         "exposure, so lights and bright things streak up or down the frame. This is how "
+         "much light goes into the streaks, as a share of a full exposure. The picture itself "
+         "keeps its brightness. 0 = off, 0.15 = a touch, 0.4 = strong.",
          {0}, 0, 1, 0, 0.6, {}},
         {P_TSLEN, "shiftLength", kDbl, kBoth, "grpShift", "Streak Length",
-         "How far the film travels in that time, as a percentage of the frame height.", {50}, 0,
+         "How far the film travels in that time, as a percentage of the frame height.", {60}, 0,
          100, 0, 100, {}},
         {P_TSFALL, "shiftFalloff", kDbl, kBoth, "grpShift", "Streak Falloff",
          "0 = each streak is even along its length, easing out at the far end (the film moving "
@@ -203,11 +203,11 @@ const std::vector<PDef>& defs() {
          "How soft the streaks are across their length, as a percentage of the frame width. "
          "Light that strong spreads in the film, so a real streak is a soft glowing column. "
          "0 = hairlines, one for every bright pixel.",
-         {0.3}, 0, 3, 0, 1.5, {}},
+         {0.2}, 0, 3, 0, 1.5, {}},
         {P_TSGHOST, "shiftGhost", kDbl, kBoth, "grpShift", "Ghost",
          "How much of the streak is a second, faint picture instead: the frame caught where "
          "the film was before it moved, Streak Length away. 0 = all streak, 1 = all ghost.",
-         {0}, 0, 1, 0, 1, {}},
+         {0.15}, 0, 1, 0, 1, {}},
         {P_TSDIR, "shiftDirection", kChoice, kBoth, "grpShift", "Streak Direction",
          "Which way the streaks run from the lights.", {0}, 0, 2, 0, 2, {"Up", "Down", "Up & Down"}},
         {P_TSCLEAN, "shiftCleanup", kDbl, kBoth, "grpShift", "Cleanup",
