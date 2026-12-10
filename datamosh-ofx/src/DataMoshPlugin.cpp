@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -52,7 +53,7 @@ namespace {
 // projects that already use it keep finding it.
 const char* const kPluginId = "com.lumpy.DataMosh";
 const char* const kGrouping = "Lumpy";
-const int kVersionMajor = 1, kVersionMinor = 5;
+const int kVersionMajor = 1, kVersionMinor = 6;
 
 const char* const kParamSetStart = "setStartHere";
 const char* const kParamLook = "look";
@@ -269,18 +270,56 @@ struct Params {
     float f(P p) const { return float(v[p]); }
 };
 
+// A source frame. While it is only needed for the render in hand it is the
+// host's own image, read where it lies and released when the Frame goes: at
+// UHD a copy is 130 MB, and a render touches three frames or more. A frame
+// that has to outlive the render (see Instance::kept) is copied with keep().
 struct Frame {
-    mosh::Image img;
+    mosh::ImageRef img;                   // the picture: the host's image, or `own`
+    mosh::Image own;                      // (the copy)
+    OfxPropertySetHandle host = nullptr;  // (the host's image, held so `img` stays readable)
     OfxRectI bounds{0, 0, 0, 0};
     uint64_t fp = 0;
     bool ok = false;
+
+    Frame() = default;
+    Frame(const Frame&) = delete;
+    Frame& operator=(const Frame&) = delete;
+    Frame(Frame&& o) noexcept { *this = std::move(o); }
+    Frame& operator=(Frame&& o) noexcept {
+        if (this == &o) return *this;
+        release();
+        img = o.img;  // (moving `own` keeps its memory where it is, so this still points at it)
+        own = std::move(o.own);
+        host = o.host;
+        bounds = o.bounds;
+        fp = o.fp;
+        ok = o.ok;
+        o.host = nullptr;
+        o.img = mosh::ImageRef();
+        o.ok = false;
+        return *this;
+    }
+    ~Frame() { release(); }
+    void release();
+    // Makes the picture this frame's own, in `spare`'s memory if that fits,
+    // and lets the host's image go.
+    void keep(mosh::Image&& spare = mosh::Image()) {
+        if (!host) return;
+        own = std::move(spare);
+        mosh::copyImage(img, own);
+        img = mosh::ImageRef(own);
+        release();
+    }
 };
 
 struct CachedState {
     uint64_t key = 0;
     int time = 0;
     uint64_t fpAtTime = 0;  // fingerprint of the real frame at `time`
-    mosh::Image img;
+    // Shared with the render that made it (which still has to mix it into the
+    // output after the cache is unlocked), so it is never copied for that.
+    std::shared_ptr<mosh::Image> img;
     bool complete = true;   // every step behind it had the frames it needed
 };
 
@@ -311,6 +350,12 @@ struct DiskStore {
     }
     size_t slotBytes() const { return size_t(w) * size_t(h) * 4 * sizeof(float); }
     size_t bytes() const { return slots.size() * slotBytes(); }
+    // True if a complete frame for (key, time) is on disk, and the disk has
+    // room for at least `atLeast` frames.
+    bool holds(uint64_t key, int time, size_t budgetBytes, size_t atLeast) const {
+        if (!f || failed || slotBytes() == 0 || budgetBytes / slotBytes() < atLeast) return false;
+        return find(key, time, time, true) >= 0;
+    }
     void reset() {
         if (f) std::fclose(f);
         f = nullptr;
@@ -342,7 +387,7 @@ struct DiskStore {
     }
     bool load(int slot, mosh::Image& out) {
         if (!f || slot < 0) return false;
-        out = mosh::Image(w, h);
+        if (out.w != w || out.h != h || out.px.size() != slotBytes() / sizeof(float)) out = mosh::Image(w, h);
         if (fseeko(f, off_t(size_t(slot) * slotBytes()), SEEK_SET) != 0 ||
             std::fread(out.px.data(), 1, slotBytes(), f) != slotBytes()) {
             failed = true;
@@ -395,7 +440,7 @@ struct Instance {
 
     std::mutex lock;
     std::deque<CachedState> states;  // newest first
-    std::list<std::pair<uint64_t, mosh::MotionField>> motion;  // LRU, newest first
+    std::list<std::pair<uint64_t, mosh::PackedField>> motion;  // LRU, newest first
     // Real frames this instance was handed as the frame being rendered (the
     // one request every host honours): the last one, and the frames the mosh
     // in progress hangs on (Mosh Start - 1, and Mosh Start for Bloom). Some
@@ -415,25 +460,23 @@ struct Instance {
 // its own caches and working frames for as long as it lived: hundreds of MB
 // each at UHD, gigabytes with mixed block sizes. Now every instance shares
 // one budget: when it's exceeded, idle instances give up their caches first,
-// then the one rendering drops its oldest entries. The working frames
-// (Scratch) are shared too.
+// then the one rendering drops its oldest entries. The working frame
+// (Scratch) is shared too.
 
 size_t bytesOf(const mosh::Image& i) { return i.px.capacity() * sizeof(float); }
-size_t bytesOf(const mosh::MotionField& m) {
-    return (m.dx.capacity() + m.dy.capacity()) * sizeof(float) + m.blocks.capacity() * sizeof(mosh::Block);
-}
+size_t bytesOf(const mosh::PackedField& m) { return m.bytes(); }
 size_t cachedBytes(const Instance* in) {
     size_t n = 0;
-    for (const CachedState& c : in->states) n += bytesOf(c.img);
+    for (const CachedState& c : in->states) n += bytesOf(*c.img);
     for (const auto& m : in->motion) n += bytesOf(m.second);
-    for (const auto& k : in->kept) n += bytesOf(k.second.img);
+    for (const auto& k : in->kept) n += bytesOf(k.second.own);
     return n;
 }
 
 struct Registry {
     std::mutex m;
     std::vector<Instance*> all;
-    std::vector<mosh::Scratch> scratch;  // at most one spare set of working frames
+    std::vector<mosh::Scratch> scratch;  // at most one spare working frame
 };
 Registry& registry() {
     static Registry r;
@@ -441,9 +484,15 @@ Registry& registry() {
 }
 std::atomic<uint64_t> gUseClock{0};
 
-// A sixteenth of the machine's memory, between 256 MB and 1 GB: the host needs
-// the rest, and only the newest state of a clip that is playing really pays
-// for itself (ERIKSTV_CACHE_MB overrides it).
+size_t diskBudget();
+
+// Memory for every instance's caches together (ERIKSTV_CACHE_MB overrides
+// it): the host needs the rest. A twenty-fourth of the machine's memory,
+// between 160 and 640 MB. A clip that is playing holds three frames (its
+// newest state and two source frames), so at 1080p half a dozen clips stay
+// warm in 640 MB. Its older states are on disk. With the disk store turned
+// off they stay in memory, five frames a clip, and the budget is larger by as
+// much: a sixteenth, between 256 MB and 1 GB.
 size_t cacheBudget() {
     static const size_t budget = [] {
         const size_t mb = size_t(1) << 20;
@@ -460,7 +509,8 @@ size_t cacheBudget() {
         if (pages > 0 && page > 0) ram = uint64_t(pages) * uint64_t(page);
 #endif
         if (!ram) ram = uint64_t(8) << 30;
-        return size_t(std::min<uint64_t>(std::max<uint64_t>(ram / 16, 256 * mb), 1024 * mb));
+        if (!diskBudget()) return size_t(std::min<uint64_t>(std::max<uint64_t>(ram / 16, 256 * mb), 1024 * mb));
+        return size_t(std::min<uint64_t>(std::max<uint64_t>(ram / 24, 160 * mb), 640 * mb));
     }();
     return budget;
 }
@@ -550,12 +600,12 @@ void trimCaches(Instance* cur) {
         cur->motion.pop_back();
     }
     while (total() > budget && cur->states.size() > 1) {
-        cur->bytes -= std::min(size_t(cur->bytes), bytesOf(cur->states.back().img));
+        cur->bytes -= std::min(size_t(cur->bytes), bytesOf(*cur->states.back().img));
         cur->states.pop_back();
     }
 }
 
-// The working frames for one render, borrowed from the shared spare.
+// The working frame for one render, borrowed from the shared spare.
 struct ScratchLoan {
     mosh::Scratch sc;
     ScratchLoan() {
@@ -641,7 +691,13 @@ mosh::TimeSettings timeSettings(const Params& p) {
     return ts;
 }
 
-// Copy a host RGBA float image into an engine image.
+void Frame::release() {
+    if (host) gFx->clipReleaseImage(host);
+    host = nullptr;
+}
+
+// Fetch a host RGBA float image. It is not copied: the Frame holds the
+// host's image and reads it in place.
 bool fetchFrame(OfxImageClipHandle clip, double t, Frame& f) {
     f = Frame{};
     OfxPropertySetHandle img = nullptr;
@@ -661,17 +717,26 @@ bool fetchFrame(OfxImageClipHandle clip, double t, Frame& f) {
     const bool usable = data && w > 0 && h > 0 && depth && comps &&
                         std::strcmp(depth, kOfxBitDepthFloat) == 0 &&
                         std::strcmp(comps, kOfxImageComponentRGBA) == 0;
-    if (usable) {
-        f.img = mosh::Image(w, h);
+    if (!usable) {
+        gFx->clipReleaseImage(img);
+        return false;
+    }
+    f.host = img;
+    f.img = mosh::ImageRef(w, h, static_cast<const float*>(data), rowBytes);
+    // (Memory that isn't lined up for floats can't be read as floats in
+    // place. No host is known to hand that over; if one does, copy it.)
+    if (reinterpret_cast<uintptr_t>(data) % alignof(float) != 0 || rowBytes % int(alignof(float)) != 0) {
+        f.own = mosh::Image(w, h);
         for (int y = 0; y < h; ++y) {
             const char* row = static_cast<const char*>(data) + std::ptrdiff_t(y) * rowBytes;
-            std::memcpy(f.img.row(y), row, size_t(w) * 4 * sizeof(float));
+            std::memcpy(f.own.row(y), row, size_t(w) * 4 * sizeof(float));
         }
-        f.fp = mosh::fingerprint(f.img);
-        f.ok = true;
+        f.img = mosh::ImageRef(f.own);
+        f.release();
     }
-    gFx->clipReleaseImage(img);
-    return f.ok;
+    f.fp = mosh::fingerprint(f.img);
+    f.ok = true;
+    return true;
 }
 
 // What one build did (for Show Diagnostics).
@@ -694,6 +759,10 @@ struct FrameCache {
     BuildInfo* info;
     Frame cur;  // the frame being rendered
     std::list<std::pair<int, Frame>> items;  // others, most recent first (above the 3 a step uses at once)
+    // The frame the mosh holds is pointed at for the whole build: when its
+    // turn comes to leave `items` it is put aside here instead of let go.
+    int pin = INT_MIN;
+    std::list<std::pair<int, Frame>> aside;
     int lastSource = 0;
 
     FrameCache(OfxImageClipHandle c, Instance* i, int t, BuildInfo* bi) : clip(c), in(i), now(t), info(bi) {
@@ -709,7 +778,10 @@ struct FrameCache {
                 items.splice(items.begin(), items, it);
                 return it->second.ok ? &it->second : nullptr;
             }
-        if (items.size() >= 5) items.pop_back();
+        if (items.size() >= 5) {
+            if (items.back().first == pin) aside.splice(aside.begin(), items, std::prev(items.end()));
+            else items.pop_back();
+        }
         items.emplace_front(t, Frame{});
         Frame& f = items.front().second;
         fetchFrame(clip, t, f);
@@ -737,6 +809,23 @@ struct FrameCache {
         lastSource = 0;
         return nullptr;
     }
+    // Hands a frame got from get() over to the caller, at the end of a build
+    // (nothing may use this cache's frames after that). A remembered frame
+    // stays remembered: the caller gets a copy.
+    Frame take(const Frame* f) {
+        if (!f) return Frame{};
+        if (f == &cur) return std::move(cur);
+        for (auto* l : {&items, &aside})
+            for (auto& it : *l)
+                if (&it.second == f) return std::move(it.second);
+        Frame copy;
+        mosh::copyImage(f->img, copy.own);
+        copy.img = mosh::ImageRef(copy.own);
+        copy.bounds = f->bounds;
+        copy.fp = f->fp;
+        copy.ok = f->ok;
+        return copy;
+    }
 };
 
 const Frame* frameAt(FrameCache& fc, int t) { return fc.get(t); }
@@ -747,30 +836,49 @@ void rememberFrame(Instance* in, const Params& p, int t, Frame&& real) {
     const int next = inMosh(p, t) ? t : t + 1;
     const int S = effectiveStart(p, next);
     const bool bloom = p.i(P_MODE) == kModeBloom;
+    // A frame that goes leaves its memory to the one that comes (playing
+    // forward, the last frame goes every time): nothing new is allocated.
+    mosh::Image spare;
     for (auto it = in->kept.begin(); it != in->kept.end();) {
         const bool anchor = it->first == S - 1 || (bloom && it->first == S);
-        it = (it->first == t || !anchor) ? in->kept.erase(it) : std::next(it);
+        if (it->first == t || !anchor) {
+            if (spare.px.capacity() < it->second.own.px.capacity()) spare = std::move(it->second.own);
+            it = in->kept.erase(it);
+        } else {
+            ++it;
+        }
     }
+    real.keep(std::move(spare));
     in->kept.emplace_front(t, std::move(real));
 }
 
-const mosh::MotionField& motionFor(Instance* in, const Frame& cur, const Frame& prev,
-                                   const mosh::MotionSettings& ms) {
+// The cache holds the fields packed (a fraction of the memory); what comes
+// back is the field itself, the same whether it was just worked out or not.
+mosh::MotionField motionFor(Instance* in, const Frame& cur, const Frame& prev, const mosh::MotionSettings& ms) {
     uint64_t key = hashMix(hashMix(hashMix(hashMix(ms.codec ? 3 : 1, cur.fp), prev.fp), ms.block), ms.range);
     key = hashDouble(hashMix(key, ms.seed), ms.variety);
     for (auto it = in->motion.begin(); it != in->motion.end(); ++it) {
         if (it->first == key) {
             in->motion.splice(in->motion.begin(), in->motion, it);
-            return in->motion.front().second;
+            return mosh::unpack(in->motion.front().second);
         }
     }
-    in->motion.emplace_front(key, mosh::estimateMotion(cur.img, prev.img, ms));
+    mosh::MotionField mf = mosh::estimateMotion(cur.img, prev.img, ms);
+    in->motion.emplace_front(key, mosh::pack(mf));
     while (in->motion.size() > 400) in->motion.pop_back();
-    return in->motion.front().second;
+    return mf;
 }
 
-void storeState(Instance* in, uint64_t key, uint64_t chain, int time, uint64_t fp, const mosh::Image& img,
-                bool complete) {
+// States the disk store has too needn't stay in memory, so long as the disk
+// keeps at least as many frames as memory would (three): coming back to one
+// reads it from disk. That leaves the newest, which playing forward needs.
+const size_t kStatesKept = 3;
+bool onDiskToo(Instance* in, const CachedState& c) {
+    return in->disk.holds(c.key, c.time, diskBudget(), kStatesKept);
+}
+
+void storeState(Instance* in, uint64_t key, uint64_t chain, int time, uint64_t fp,
+                const std::shared_ptr<mosh::Image>& img, bool complete) {
     for (auto it = in->states.begin(); it != in->states.end(); ++it) {
         if (it->key == key && it->time == time) {
             in->states.erase(it);
@@ -778,8 +886,10 @@ void storeState(Instance* in, uint64_t key, uint64_t chain, int time, uint64_t f
         }
     }
     in->states.push_front(CachedState{key, time, fp, img, complete});
-    while (in->states.size() > 3) in->states.pop_back();
-    in->disk.put(key, chain, time, fp, img, diskBudget(), complete);
+    while (in->states.size() > kStatesKept) in->states.pop_back();
+    in->disk.put(key, chain, time, fp, *img, diskBudget(), complete);
+    for (auto it = in->states.begin() + 1; it != in->states.end();)
+        it = onDiskToo(in, *it) ? in->states.erase(it) : it + 1;
 }
 
 // Latest cached state for `key` with time in [lo, hi], or null.
@@ -797,8 +907,8 @@ const Frame* frameAt(FrameCache& fc, int t);
 // Where to pick the mosh up from: the latest state for this chain at or before
 // t, in memory or on disk. Leaves `state` / `from` / `complete` alone if there
 // is none. A state whose footage has since changed is thrown away.
-void resumeMosh(Instance* in, uint64_t key, int S, int t, FrameCache& fc, mosh::Image& state, int& from,
-                bool& complete, BuildInfo& info) {
+void resumeMosh(Instance* in, uint64_t key, int S, int t, FrameCache& fc, std::shared_ptr<mosh::Image>& state,
+                int& from, bool& complete, BuildInfo& info) {
     CachedState* c = findState(in, key, S, t);
     if (c) {
         // (If the frame can't be had at all, there's nothing to check it with.)
@@ -818,32 +928,48 @@ void resumeMosh(Instance* in, uint64_t key, int S, int t, FrameCache& fc, mosh::
             const Frame* at = frameAt(fc, d.time);
             if (at && at->fp != d.fp) {
                 in->disk.reset();
-            } else if (in->disk.load(slot, state)) {
-                from = d.time;
-                complete = true;
-                info.usedCache = info.fromDisk = true;
-                return;
+            } else {
+                auto img = std::make_shared<mosh::Image>();
+                if (in->disk.load(slot, *img)) {
+                    state = std::move(img);
+                    from = d.time;
+                    complete = true;
+                    info.usedCache = info.fromDisk = true;
+                    return;
+                }
             }
         }
     }
     if (c) {
         from = c->time;
-        state = c->img;
         complete = c->complete;
         info.usedCache = true;
+        for (auto it = in->states.begin(); it != in->states.end(); ++it) {
+            if (&*it != c) continue;
+            if (onDiskToo(in, *it) && it->img.use_count() == 1) {
+                // The mosh carries on in this very picture, with no copy: it
+                // is on disk as well, so nothing is lost by changing it.
+                state = std::move(it->img);
+                in->states.erase(it);
+            } else {
+                state = std::make_shared<mosh::Image>(*it->img);
+            }
+            break;
+        }
     }
 }
 
 // A frame that couldn't be built completely (the host didn't have the frames):
 // if this very frame was shown before, show that again. It may be no more
 // right, but a frame should look the same every time you come back to it.
-void sameAsLastTime(Instance* in, uint64_t key, int t, mosh::Image& state, bool& complete, BuildInfo& info) {
+void sameAsLastTime(Instance* in, uint64_t key, int t, std::shared_ptr<mosh::Image>& state, bool& complete,
+                    BuildInfo& info) {
     if (complete) return;
     const int slot = in->disk.find(key, t, t, false);
     if (slot < 0) return;
     const bool was = in->disk.slots[size_t(slot)].complete;
-    mosh::Image stored;
-    if (!in->disk.load(slot, stored) || stored.w != state.w || stored.h != state.h) return;
+    auto stored = std::make_shared<mosh::Image>();
+    if (!in->disk.load(slot, *stored) || stored->w != state->w || stored->h != state->h) return;
     state = std::move(stored);
     complete = was;
     info.fromDisk = true;
@@ -852,7 +978,7 @@ void sameAsLastTime(Instance* in, uint64_t key, int t, mosh::Image& state, bool&
 // Builds the moshed picture for frame t. On success `out` holds it and `real`
 // holds the untouched source frame at t (for Mix).
 bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t,
-               double renderScale, mosh::Image& out, Frame& real, BuildInfo& info) {
+               double renderScale, std::shared_ptr<mosh::Image>& out, Frame& real, BuildInfo& info) {
     mosh::MotionSettings ms;
     ms.block = std::max(4, int(std::lround(blockPixels(p) * renderScale)));
     ms.range = std::max(2, int(std::lround(p.i(P_RANGE) * renderScale)));
@@ -900,37 +1026,43 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
             // before, it's on disk; anything else needs that frame.
             const int slot = in->disk.findChain(base, t, t);
             const Frame* now = fc.get(t);
-            if (slot < 0 || !now || now->fp != in->disk.slots[size_t(slot)].fp || !in->disk.load(slot, out))
+            auto stored = std::make_shared<mosh::Image>();
+            if (slot < 0 || !now || now->fp != in->disk.slots[size_t(slot)].fp || !in->disk.load(slot, *stored))
                 return false;
-            real = *now;
+            out = std::move(stored);
+            real = fc.take(now);
             info.usedCache = info.fromDisk = true;
             info.from = t;
             info.complete = in->disk.slots[size_t(slot)].complete;
             info.ok = true;
             return true;
         }
-        Frame frozen = *fz;
+        fc.pin = S;
+        const Frame& frozen = *fz;
         const Frame* before = fc.get(S - 1);
         info.refSource = fc.lastSource;
         const bool haveBefore =
             before && before->img.w == frozen.img.w && before->img.h == frozen.img.h;
-        mosh::MotionField none;
-        const mosh::MotionField& mf = haveBefore ? motionFor(in, frozen, *before, ms) : none;
+        const mosh::MotionField mf = haveBefore ? motionFor(in, frozen, *before, ms) : mosh::MotionField();
         const uint64_t key = hashMix(hashMix(base, frozen.fp), haveBefore ? before->fp : 0);
 
         int from = S;
-        mosh::Image state = frozen.img;
+        std::shared_ptr<mosh::Image> state;
         bool complete = haveBefore;  // (without the frame before, there's no motion to repeat)
         resumeMosh(in, key, S, t, fc, state, from, complete, info);
+        if (!state) {  // nothing to carry on from: the mosh starts as the frozen frame
+            state = std::make_shared<mosh::Image>();
+            mosh::copyImage(frozen.img, *state);
+        }
         info.from = from;
         for (int k = from + 1; k <= t; ++k) {
             const Frame* cur = ss.heal > 0.f ? fc.get(k) : nullptr;
-            mosh::step(state, nullptr, nullptr, cur ? &cur->img : nullptr, mf, ss, k, sc);
+            mosh::step(*state, nullptr, nullptr, cur ? cur->img : mosh::ImageRef(), mf, ss, k, sc);
             ++info.applied;
             if (gFx->abort(effect)) return false;
         }
         const Frame* r = fc.get(t);
-        real = r ? *r : frozen;
+        real = fc.take(r ? r : fz);
         sameAsLastTime(in, key, t, state, complete, info);
         info.complete = complete;
         storeState(in, key, base, t, real.fp, state, complete);
@@ -946,10 +1078,9 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
     info.refSource = fc.lastSource;
     bool complete = true;
     uint64_t key = 0;
-    mosh::Image state;
     if (rf) {
         key = hashMix(base, rf->fp);
-        state = rf->img;
+        fc.pin = S - 1;
     } else if (const int slot = in->disk.findChain(base, S, t); slot >= 0) {
         // The held frame can't be had, but this mosh has been through here:
         // carry on from what was kept (resumeMosh picks it up).
@@ -957,7 +1088,7 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
     } else if ((rf = fc.get(S))) {
         // Making do with frame S instead: not the real thing.
         key = hashMix(base, rf->fp);
-        state = rf->img;
+        fc.pin = S;
         complete = false;
     } else {
         return false;
@@ -965,8 +1096,27 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
     const std::vector<mosh::StepSpec> plan = mosh::schedule(S, t, timeSettings(p));
 
     int from = S;
+    std::shared_ptr<mosh::Image> state;
     resumeMosh(in, key, S, t, fc, state, from, complete, info);
-    if (state.empty()) return false;  // nothing to start from
+    if (!state && !rf) {
+        // The mosh has been through here, but none of it can be picked up
+        // from (it was made without the held frame, so only memory kept it,
+        // and memory has moved on). Make do with frame S again, as it did the
+        // first time: the same picture as before, not the plain frame.
+        if (!(rf = fc.get(S))) return false;
+        key = hashMix(base, rf->fp);
+        fc.pin = S;
+        complete = false;
+        from = S;
+        resumeMosh(in, key, S, t, fc, state, from, complete, info);
+    }
+    if (!state) {
+        if (!rf) return false;  // nothing to start from
+        // Nothing to carry on from: the mosh starts as the held frame. (Only
+        // then is the frame copied; a mosh that carries on never needs it.)
+        state = std::make_shared<mosh::Image>();
+        mosh::copyImage(rf->img, *state);
+    }
     info.from = from;
 
     for (int k = from + 1; k <= t; ++k) {
@@ -974,11 +1124,11 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
         if (sp.move) {
             const Frame* a = fc.get(sp.a);
             const Frame* b = a ? fc.get(sp.b) : nullptr;
-            if (a && b && a->img.w == state.w && a->img.h == state.h && b->img.w == state.w &&
-                b->img.h == state.h) {
-                const mosh::MotionField& mf = motionFor(in, *a, *b, ms);
+            if (a && b && a->img.w == state->w && a->img.h == state->h && b->img.w == state->w &&
+                b->img.h == state->h) {
+                const mosh::MotionField mf = motionFor(in, *a, *b, ms);
                 const Frame* hl = ss.heal > 0.f ? fc.get(k) : nullptr;
-                mosh::step(state, &a->img, &b->img, hl ? &hl->img : nullptr, mf, ss, k, sc);
+                mosh::step(*state, a->img, b->img, hl ? hl->img : mosh::ImageRef(), mf, ss, k, sc);
                 ++info.applied;
             } else {
                 ++info.skipped;  // a frame it needed wasn't to be had
@@ -988,8 +1138,7 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
         if (gFx->abort(effect)) return false;
     }
     const Frame* r = fc.get(t);
-    if (r) real = *r;
-    else if (rf) real = *rf;
+    real = fc.take(r ? r : rf);
     sameAsLastTime(in, key, t, state, complete, info);
     info.complete = complete;
     storeState(in, key, base, t, real.fp, state, complete);
@@ -1334,7 +1483,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     gProp->propGetInt(dstImg, kOfxImagePropRowBytes, 0, &dstRowBytes);
     gProp->propGetIntN(dstImg, kOfxImagePropBounds, 4, &db.x1);
 
-    mosh::Image moshed;
+    std::shared_ptr<mosh::Image> moshed;
     Frame real;
     bool haveMosh = false;
     BuildInfo info;
@@ -1359,7 +1508,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         return gFx->abort(effect) ? kOfxStatOK : kOfxStatFailed;
     }
 
-    const mosh::Image& m = haveMosh ? moshed : real.img;
+    const mosh::ImageRef m = haveMosh ? mosh::ImageRef(*moshed) : real.img;
     const OfxRectI sb = real.ok ? real.bounds : OfxRectI{db.x1, db.y1, db.x1 + m.w, db.y1 + m.h};
     const float mix = haveMosh ? float(p.v[P_MIX]) : 0.f;
 
@@ -1371,12 +1520,19 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
                                             std::ptrdiff_t(y - db.y1) * dstRowBytes) +
                    size_t(x1 - db.x1) * 4;
         const int sy = y - sb.y1;
+        const float* mrow = sy >= 0 && sy < m.h ? m.row(sy) : nullptr;
+        const float* rrow = real.ok && sy >= 0 && sy < real.img.h ? real.img.row(sy) : nullptr;
+        // Nearly always both pictures cover the whole row: one plain loop then.
+        if (mrow && rrow && x1 < x2 && x1 >= sb.x1 && x2 - sb.x1 <= m.w && x2 - sb.x1 <= real.img.w) {
+            const float* mp = mrow + size_t(x1 - sb.x1) * 4;
+            const float* rp = rrow + size_t(x1 - sb.x1) * 4;
+            for (size_t i = 0, n = size_t(x2 - x1) * 4; i < n; ++i) d[i] = rp[i] + (mp[i] - rp[i]) * mix;
+            return;
+        }
         for (int x = x1; x < x2; ++x, d += 4) {
             const int sx = x - sb.x1;
-            const bool inM = sy >= 0 && sy < m.h && sx >= 0 && sx < m.w;
-            const bool inR = real.ok && sy >= 0 && sy < real.img.h && sx >= 0 && sx < real.img.w;
-            const float* mp = inM ? m.row(sy) + size_t(sx) * 4 : nullptr;
-            const float* rp = inR ? real.img.row(sy) + size_t(sx) * 4 : nullptr;
+            const float* mp = mrow && sx >= 0 && sx < m.w ? mrow + size_t(sx) * 4 : nullptr;
+            const float* rp = rrow && sx >= 0 && sx < real.img.w ? rrow + size_t(sx) * 4 : nullptr;
             for (int k = 0; k < 4; ++k) {
                 float mv = mp ? mp[k] : 0.f;
                 float rv = rp ? rp[k] : mv;

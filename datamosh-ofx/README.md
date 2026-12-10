@@ -188,10 +188,22 @@ asked for the host supplied.
 
 The effect remembers recent results so playing forward only costs one step
 per frame. All the copies of the effect in a project share one memory
-budget for that: a sixteenth of the machine's memory, between 256 MB and
-1 GB. When it fills up, clips that aren't playing give up their caches
-first. Nothing is lost: a dropped result is simply worked out again when
-you come back to that clip.
+budget for that: a twenty-fourth of the machine's memory, between 160 MB
+and 640 MB (before 1.6: a sixteenth, 256 MB to 1 GB). When it fills up,
+clips that aren't playing give up their caches first. Nothing is lost: a
+dropped result is simply worked out again when you come back to that clip.
+
+What 1.6 changed, with the picture bit for bit the same:
+
+- Source frames are read where the host has them instead of being copied
+  (up to about seven are open at once during a render).
+- Each step builds the new picture in one spare frame instead of three.
+- Results already saved to the disk store leave memory, apart from the
+  newest; motion fields are kept packed.
+- A clip with the effect now holds about 100 MB at 1080p between renders,
+  down from 165-210 MB, and a frame takes roughly 25-40% less time
+  (85-120 ms at 1080p, 490 ms at UHD, in the test host on a 4-core
+  machine; UHD was 1000 ms).
 
 To change the budget, set the environment variable `ERIKSTV_CACHE_MB`
 (in MB) before starting Resolve.

@@ -20,6 +20,7 @@
 // frame renders identically no matter what order a host asks for frames in.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -37,6 +38,31 @@ struct Image {
     float* row(int y) { return px.data() + size_t(y) * w * 4; }
     const float* row(int y) const { return px.data() + size_t(y) * w * 4; }
 };
+
+// A picture someone else holds, read where it lies: an Image, or a host's
+// image (so a frame the host hands over needn't be copied to be used). RGBA
+// float rows, `stride` bytes apart. Null (or an empty Image) means "none".
+struct ImageRef {
+    int w = 0, h = 0;
+    const float* data = nullptr;
+    std::ptrdiff_t stride = 0;
+
+    ImageRef() = default;
+    ImageRef(int w_, int h_, const float* data_, std::ptrdiff_t stride_)
+        : w(w_), h(h_), data(data_), stride(stride_) {}
+    ImageRef(const Image& i)
+        : w(i.w), h(i.h), data(i.px.data()), stride(std::ptrdiff_t(i.w) * 4 * std::ptrdiff_t(sizeof(float))) {}
+    ImageRef(const Image* i) {
+        if (i) *this = ImageRef(*i);
+    }
+    bool empty() const { return w <= 0 || h <= 0 || !data; }
+    const float* row(int y) const {
+        return reinterpret_cast<const float*>(reinterpret_cast<const char*>(data) + std::ptrdiff_t(y) * stride);
+    }
+};
+
+// A copy of `src` in `dst`, reusing dst's memory if it is already the size.
+void copyImage(const ImageRef& src, Image& dst);
 
 struct Block {
     int x, y, size;
@@ -120,28 +146,51 @@ struct StepSpec {
 // step k is {a = k, b = k - 1}.
 std::vector<StepSpec> schedule(int start, int t, const TimeSettings& ts);
 
+// Working memory for step(), kept between calls so it isn't allocated every
+// frame: the picture being built (it becomes the state when the step is done,
+// and the old state becomes this).
 struct Scratch {
-    Image predState, predDrift, predReal;
+    Image next;
 };
 
 // Runs fn(i) for i in [0, n) across hardware threads.
 void parallelFor(int n, const std::function<void(int)>& fn);
 
 // Block-match `cur` against `prev`.
-MotionField estimateMotion(const Image& cur, const Image& prev, const MotionSettings& s);
+MotionField estimateMotion(const ImageRef& cur, const ImageRef& prev, const MotionSettings& s);
+
+// A motion field takes a lot of memory the way step() wants it (two floats
+// for every 4 px cell, a dozen bytes for every block), and a cache holds one
+// for every frame of a mosh. Packed, it is a fraction of that: one vector per
+// block, in quarter pixels (what the search works in), and no block list at
+// all for a plain grid. unpack() gives back exactly the field that was packed:
+// pack() checks that it does, and keeps the field as it is if not.
+struct PackedField {
+    int cell = 16, base = 16, cw = 0, ch = 0, w = 0, h = 0;
+    bool sharp = false;
+    bool grid = false;            // the blocks are the plain grid: one per cell, in order
+    std::vector<uint16_t> bx, by; // otherwise each block's corner ...
+    std::vector<uint8_t> bsize;   // ... and size
+    std::vector<int16_t> qx, qy;  // one vector per block, in quarter pixels
+    bool packed = false;
+    MotionField whole;            // (not packed: a field that can't be, kept as it came)
+    size_t bytes() const;
+};
+PackedField pack(const MotionField& mf);
+MotionField unpack(const PackedField& p);
 
 // out(p) = ref(p + scale * v(p)). `out` is resized to match `ref`.
-void predict(const Image& ref, const MotionField& mf, float scale, bool smooth, Image& out);
+void predict(const ImageRef& ref, const MotionField& mf, float scale, bool smooth, Image& out);
 
 // One decoded mosh frame.
 //   state:    moshed picture, updated in place
 //   resCur/resPrev: the real frames the motion came from (residual); may be null
 //   healTo:   real frame at this output time (for Heal); may be null
 //   k:        output frame number (drives the per-frame randomness)
-void step(Image& state, const Image* resCur, const Image* resPrev, const Image* healTo,
+void step(Image& state, const ImageRef& resCur, const ImageRef& resPrev, const ImageRef& healTo,
           const MotionField& mf, const StepSettings& s, int k, Scratch& scratch);
 
 // Cheap content fingerprint (sparse sample) so caches notice changed footage.
-uint64_t fingerprint(const Image& img);
+uint64_t fingerprint(const ImageRef& img);
 
 }  // namespace mosh

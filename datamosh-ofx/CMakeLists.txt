@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(EriksTV VERSION 1.5.0 LANGUAGES CXX)
+project(EriksTV VERSION 1.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -63,6 +63,16 @@ if(NOT WIN32)
   # Synthetic two-shot clip, cut at frame 24, through both modes.
   # Codec motion: quarter-pixel, and flat areas go with their neighbours.
   add_test(NAME codec_motion_is_subpixel_and_coherent COMMAND motion_check)
+  # Mosh Start on the clip's first frame, so the frame it should hold doesn't
+  # exist (the effect on the second shot alone): it makes do with the first
+  # frame, and must give the same picture whatever order frames render in.
+  # (Jumping around used to show the plain frame now and then.)
+  add_test(NAME minihost_no_frame_before_start
+           COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/nostart.rgb
+                   --set residual=0.3)
+  add_test(NAME minihost_no_frame_before_start_revisit
+           COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/nostart2.rgb
+                   --set blockVariety=0.5 --set gStreak=0.1 --revisit)
   add_test(NAME minihost_drag
            COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/drag.rgb
                    --start-here 24 --set residual=0.5)

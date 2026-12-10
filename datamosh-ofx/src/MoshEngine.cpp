@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <thread>
 
 namespace mosh {
@@ -45,6 +46,32 @@ void parallelFor(int n, const std::function<void(int)>& fn) {
     if (error) std::rethrow_exception(error);
 }
 
+void copyImage(const ImageRef& src, Image& dst) {
+    if (src.empty()) {
+        dst = Image();
+        return;
+    }
+    const size_t rowFloats = size_t(src.w) * 4;
+    if (dst.w == src.w && dst.h == src.h && dst.px.size() == rowFloats * size_t(src.h)) {
+        // Memory that's already there: the rows can go across in parallel.
+        const int band = 64;
+        parallelFor((src.h + band - 1) / band, [&](int b) {
+            for (int y = b * band, ye = std::min(src.h, y + band); y < ye; ++y)
+                std::memcpy(dst.row(y), src.row(y), rowFloats * sizeof(float));
+        });
+        return;
+    }
+    dst.w = src.w;
+    dst.h = src.h;
+    if (src.stride == std::ptrdiff_t(rowFloats * sizeof(float))) {
+        // Rows packed end to end: one pass (not zeroed first, then written again).
+        dst.px.assign(src.data, src.data + rowFloats * size_t(src.h));
+        return;
+    }
+    dst.px.resize(rowFloats * size_t(src.h));
+    for (int y = 0; y < src.h; ++y) std::memcpy(dst.row(y), src.row(y), rowFloats * sizeof(float));
+}
+
 namespace {
 
 // ------------------------------------------------------------ randomness
@@ -67,40 +94,50 @@ inline float rnd(uint64_t a, uint64_t b, uint64_t c = 0, uint64_t d = 0, uint64_
 
 struct Plane {
     int w = 0, h = 0;
-    std::vector<float> v;
+    // Not a vector: that would zero the memory first, and every value is
+    // written before it is read.
+    std::unique_ptr<float[]> v;
+    Plane() = default;
+    Plane(int w_, int h_) : w(w_), h(h_), v(new float[size_t(w_) * h_]) {}
+    float* row(int y) { return v.get() + size_t(y) * w; }
+    const float* row(int y) const { return v.get() + size_t(y) * w; }
     float at(int x, int y) const { return v[size_t(y) * w + x]; }
 };
 
-Plane lumaOf(const Image& img) {
-    Plane p;
-    p.w = img.w;
-    p.h = img.h;
-    p.v.resize(size_t(p.w) * p.h);
-    parallelFor(img.h, [&](int y) {
-        const float* s = img.row(y);
-        float* d = p.v.data() + size_t(y) * p.w;
-        for (int x = 0; x < img.w; ++x, s += 4) {
-            // Rec.709 luma; clamp so super-whites don't dominate the match.
-            float l = 0.2126f * s[0] + 0.7152f * s[1] + 0.0722f * s[2];
-            d[x] = std::min(std::max(l, 0.f), 2.f);
+// Rows per task where a whole frame is worked through in parallel.
+const int kBand = 16;
+
+Plane lumaOf(const ImageRef& img) {
+    Plane p(img.w, img.h);
+    parallelFor((img.h + kBand - 1) / kBand, [&](int b) {
+        for (int y = b * kBand, ye = std::min(img.h, y + kBand); y < ye; ++y) {
+            const float* s = img.row(y);
+            float* d = p.row(y);
+            for (int x = 0; x < img.w; ++x, s += 4) {
+                // Rec.709 luma; clamp so super-whites don't dominate the match.
+                float l = 0.2126f * s[0] + 0.7152f * s[1] + 0.0722f * s[2];
+                d[x] = std::min(std::max(l, 0.f), 2.f);
+            }
         }
     });
     return p;
 }
 
 Plane half(const Plane& s) {
-    Plane d;
-    d.w = std::max(1, s.w / 2);
-    d.h = std::max(1, s.h / 2);
-    d.v.resize(size_t(d.w) * d.h);
-    for (int y = 0; y < d.h; ++y) {
-        int y0 = std::min(2 * y, s.h - 1), y1 = std::min(2 * y + 1, s.h - 1);
-        for (int x = 0; x < d.w; ++x) {
-            int x0 = std::min(2 * x, s.w - 1), x1 = std::min(2 * x + 1, s.w - 1);
-            d.v[size_t(y) * d.w + x] =
-                0.25f * (s.at(x0, y0) + s.at(x1, y0) + s.at(x0, y1) + s.at(x1, y1));
+    Plane d(std::max(1, s.w / 2), std::max(1, s.h / 2));
+    auto rows = [&](int ya, int yb) {
+        for (int y = ya; y < yb; ++y) {
+            int y0 = std::min(2 * y, s.h - 1), y1 = std::min(2 * y + 1, s.h - 1);
+            for (int x = 0; x < d.w; ++x) {
+                int x0 = std::min(2 * x, s.w - 1), x1 = std::min(2 * x + 1, s.w - 1);
+                d.v[size_t(y) * d.w + x] =
+                    0.25f * (s.at(x0, y0) + s.at(x1, y0) + s.at(x0, y1) + s.at(x1, y1));
+            }
         }
-    }
+    };
+    // (The small levels aren't worth starting threads for.)
+    if (size_t(d.w) * d.h < 200000) rows(0, d.h);
+    else parallelFor((d.h + kBand - 1) / kBand, [&](int b) { rows(b * kBand, std::min(d.h, (b + 1) * kBand)); });
     return d;
 }
 
@@ -111,13 +148,13 @@ inline float blockSAD(const Plane& cur, const Plane& prev, int x0, int y0, int x
     float sad = 0.f;
     bool inside = x0 + vx >= 0 && y0 + vy >= 0 && x1 + vx <= prev.w && y1 + vy <= prev.h;
     for (int y = y0; y < y1; ++y) {
-        const float* c = cur.v.data() + size_t(y) * cur.w;
+        const float* c = cur.row(y);
         if (inside) {
-            const float* p = prev.v.data() + size_t(y + vy) * prev.w + vx;
+            const float* p = prev.row(y + vy) + vx;
             for (int x = x0; x < x1; ++x) sad += std::fabs(c[x] - p[x]);
         } else {
             int py = std::min(std::max(y + vy, 0), prev.h - 1);
-            const float* p = prev.v.data() + size_t(py) * prev.w;
+            const float* p = prev.row(py);
             for (int x = x0; x < x1; ++x) {
                 int px = std::min(std::max(x + vx, 0), prev.w - 1);
                 sad += std::fabs(c[x] - p[px]);
@@ -126,6 +163,35 @@ inline float blockSAD(const Plane& cur, const Plane& prev, int x0, int y0, int x
         if (sad > limit) return sad;
     }
     return sad;
+}
+
+// A block's best vector so far, while a search tries others.
+struct Pick {
+    int x, y;
+    float cost;  // SAD + penalty
+    float sad;   // the SAD alone ...
+    bool whole;  // ... if it was added up to the end, not abandoned part-way
+};
+
+// Tries (ux, uy), which carries penalty `pen`, and takes it if it costs less.
+inline void tryVector(const Plane& C, const Plane& P, int x0, int y0, int x1, int y1, int ux, int uy, float pen,
+                      Pick& best) {
+    const float limit = best.cost - pen;
+    const float sad = blockSAD(C, P, x0, y0, x1, y1, ux, uy, limit);
+    const float c = sad + pen;
+    if (c < best.cost) best = Pick{ux, uy, c, sad, !(sad > limit)};
+}
+
+// Where a search starts: the vector the block has, costed in full. Every pass
+// over the blocks starts like this, and a vector's SAD is the same number
+// every time it is added up, so if the last pass left it (`known`), it isn't
+// added up again.
+inline Pick startAt(const Plane& C, const Plane& P, int x0, int y0, int x1, int y1, int ux, int uy, float pen,
+                    const float* known) {
+    const float limit = std::numeric_limits<float>::max() - pen;
+    if (known && !(*known > limit)) return Pick{ux, uy, *known + pen, *known, true};
+    const float sad = blockSAD(C, P, x0, y0, x1, y1, ux, uy, limit);
+    return Pick{ux, uy, sad + pen, sad, !(sad > limit)};
 }
 
 // Uniform-grid block matching over a pyramid: full search at the coarsest
@@ -196,23 +262,41 @@ inline float blockSADf(const Plane& cur, const Plane& prev, int x0, int y0, int 
     if (fx == 0.f && fy == 0.f) return blockSAD(cur, prev, x0, y0, x1, y1, ix, iy, limit);
     const float w00 = (1.f - fx) * (1.f - fy), w10 = fx * (1.f - fy), w01 = (1.f - fx) * fy, w11 = fx * fy;
     float sad = 0.f;
+    // Away from the picture's edges (nearly always) nothing needs clamping,
+    // and a row's differences can be worked out side by side before they are
+    // added up (in the same order as ever: the sum must not change).
+    const int n = x1 - x0;
+    const bool inside = n <= 64 && x0 + ix >= 0 && y0 + iy >= 0 && x1 + ix + 1 <= prev.w && y1 + iy + 1 <= prev.h;
     for (int y = y0; y < y1; ++y) {
-        const float* c = cur.v.data() + size_t(y) * cur.w;
-        const int ya = std::min(std::max(y + iy, 0), prev.h - 1), yb = std::min(std::max(y + iy + 1, 0), prev.h - 1);
-        const float* pa = prev.v.data() + size_t(ya) * prev.w;
-        const float* pb = prev.v.data() + size_t(yb) * prev.w;
-        for (int x = x0; x < x1; ++x) {
-            const int xa = std::min(std::max(x + ix, 0), prev.w - 1), xb = std::min(std::max(x + ix + 1, 0), prev.w - 1);
-            sad += std::fabs(c[x] - (w00 * pa[xa] + w10 * pa[xb] + w01 * pb[xa] + w11 * pb[xb]));
+        const float* c = cur.row(y);
+        if (inside) {
+            const float* cc = c + x0;
+            const float* pa = prev.row(y + iy) + x0 + ix;
+            const float* pb = prev.row(y + iy + 1) + x0 + ix;
+            float d[64];
+            for (int i = 0; i < n; ++i)
+                d[i] = std::fabs(cc[i] - (w00 * pa[i] + w10 * pa[i + 1] + w01 * pb[i] + w11 * pb[i + 1]));
+            for (int i = 0; i < n; ++i) sad += d[i];
+        } else {
+            const int ya = std::min(std::max(y + iy, 0), prev.h - 1), yb = std::min(std::max(y + iy + 1, 0), prev.h - 1);
+            const float* pa = prev.row(ya);
+            const float* pb = prev.row(yb);
+            for (int x = x0; x < x1; ++x) {
+                const int xa = std::min(std::max(x + ix, 0), prev.w - 1), xb = std::min(std::max(x + ix + 1, 0), prev.w - 1);
+                sad += std::fabs(c[x] - (w00 * pa[xa] + w10 * pa[xb] + w01 * pb[xa] + w11 * pb[xb]));
+            }
         }
         if (sad > limit) return sad;
     }
     return sad;
 }
 
-// Half- then quarter-pixel refinement around a whole-pixel vector.
-inline void refineSubPixel(const Plane& C, const Plane& P, int x0, int y0, int x1, int y1, float& vx, float& vy) {
-    float best = blockSADf(C, P, x0, y0, x1, y1, vx, vy, std::numeric_limits<float>::max());
+// Half- then quarter-pixel refinement around a whole-pixel vector (whose SAD
+// the search before has usually left: `known`). Returns the SAD of the vector
+// it ends on.
+inline float refineSubPixel(const Plane& C, const Plane& P, int x0, int y0, int x1, int y1, float& vx, float& vy,
+                            const float* known) {
+    float best = known ? *known : blockSADf(C, P, x0, y0, x1, y1, vx, vy, std::numeric_limits<float>::max());
     // Leave a block that matches as well as it can alone (and flat ones).
     for (float st : {0.5f, 0.25f}) {
         float bx = vx, by = vy;
@@ -229,6 +313,7 @@ inline void refineSubPixel(const Plane& C, const Plane& P, int x0, int y0, int x
         vx = bx;
         vy = by;
     }
+    return best;
 }
 
 // Block matching the way an encoder does it. Coarse to fine over the pyramid,
@@ -243,6 +328,16 @@ void flowGrid(const std::vector<Plane>& pc, const std::vector<Plane>& pp, int bl
     while (levels + 1 < int(pc.size()) && (block >> (levels + 1)) >= 4) ++levels;
     const int nb = bw * bh;
     std::vector<int> vx(size_t(nb), 0), vy(size_t(nb), 0);
+    // The SAD of each block's vector, where the pass before left it (see startAt).
+    std::vector<float> sadOf(size_t(nb), 0.f);
+    std::vector<uint8_t> sadKnown(size_t(nb), 0);
+    auto known = [&](int i) { return sadKnown[size_t(i)] ? &sadOf[size_t(i)] : nullptr; };
+    auto settle = [&](int i, const Pick& best) {
+        vx[size_t(i)] = best.x;
+        vy[size_t(i)] = best.y;
+        sadOf[size_t(i)] = best.sad;
+        sadKnown[size_t(i)] = best.whole;
+    };
 
     for (int l = levels; l >= 0; --l) {
         const Plane& C = pc[size_t(l)];
@@ -259,6 +354,7 @@ void flowGrid(const std::vector<Plane>& pc, const std::vector<Plane>& pp, int bl
             y1 = std::min(y0 + bs, C.h);
             return x0 < C.w && y0 < C.h;
         };
+        std::fill(sadKnown.begin(), sadKnown.end(), uint8_t(0));  // (another level, another picture)
 
         parallelFor(bh, [&](int by) {
             for (int bx = 0; bx < bw; ++bx) {
@@ -270,24 +366,14 @@ void flowGrid(const std::vector<Plane>& pc, const std::vector<Plane>& pp, int bl
                     vy[size_t(i)] = cy;
                     continue;
                 }
-                auto cost = [&](int ux, int uy, float limit) {
-                    const float pen = lambda * float(std::abs(ux - cx) + std::abs(uy - cy));
-                    return blockSAD(C, P, x0, y0, x1, y1, ux, uy, limit - pen) + pen;
-                };
-                int bestx = cx, besty = cy;
-                float best = cost(cx, cy, std::numeric_limits<float>::max());
+                auto pen = [&](int ux, int uy) { return lambda * float(std::abs(ux - cx) + std::abs(uy - cy)); };
+                Pick best = startAt(C, P, x0, y0, x1, y1, cx, cy, pen(cx, cy), nullptr);
                 for (int dy = -r; dy <= r; ++dy)
                     for (int dx = -r; dx <= r; ++dx) {
                         if (!dx && !dy) continue;
-                        const float c = cost(cx + dx, cy + dy, best);
-                        if (c < best) {
-                            best = c;
-                            bestx = cx + dx;
-                            besty = cy + dy;
-                        }
+                        tryVector(C, P, x0, y0, x1, y1, cx + dx, cy + dy, pen(cx + dx, cy + dy), best);
                     }
-                vx[size_t(i)] = bestx;
-                vy[size_t(i)] = besty;
+                settle(i, best);
             }
         });
 
@@ -315,25 +401,16 @@ void flowGrid(const std::vector<Plane>& pc, const std::vector<Plane>& pp, int bl
                     std::nth_element(sx, sx + n / 2, sx + n);
                     std::nth_element(sy, sy + n / 2, sy + n);
                     const int mx = sx[n / 2], my = sy[n / 2];
-                    auto cost = [&](int ux, int uy, float limit) {
-                        const float pen = lambdaN * float(std::abs(ux - mx) + std::abs(uy - my));
-                        return blockSAD(C, P, x0, y0, x1, y1, ux, uy, limit - pen) + pen;
-                    };
-                    int bestx = ox[size_t(i)], besty = oy[size_t(i)];
-                    float best = cost(bestx, besty, std::numeric_limits<float>::max());
+                    auto pen = [&](int ux, int uy) { return lambdaN * float(std::abs(ux - mx) + std::abs(uy - my)); };
+                    const int hx = ox[size_t(i)], hy = oy[size_t(i)];
+                    Pick best = startAt(C, P, x0, y0, x1, y1, hx, hy, pen(hx, hy), known(i));
                     auto tryIt = [&](int ux, int uy) {
-                        if (ux == bestx && uy == besty) return;
-                        const float c = cost(ux, uy, best);
-                        if (c < best) {
-                            best = c;
-                            bestx = ux;
-                            besty = uy;
-                        }
+                        if (ux == best.x && uy == best.y) return;
+                        tryVector(C, P, x0, y0, x1, y1, ux, uy, pen(ux, uy), best);
                     };
                     tryIt(mx, my);
                     for (int q = 0; q < n; ++q) tryIt(nxs[q], nys[q]);
-                    vx[size_t(i)] = bestx;
-                    vy[size_t(i)] = besty;
+                    settle(i, best);
                 }
             });
         }
@@ -368,25 +445,16 @@ void flowGrid(const std::vector<Plane>& pc, const std::vector<Plane>& pp, int bl
                         mx = med3(nxs[0], nxs[1], cx3);
                         my = med3(nys[0], nys[1], cy3);
                     }
-                    auto cost = [&](int ux, int uy, float limit) {
-                        const float pen = lambdaN * float(std::abs(ux - mx) + std::abs(uy - my));
-                        return blockSAD(C, P, x0, y0, x1, y1, ux, uy, limit - pen) + pen;
-                    };
-                    int bestx = vx[size_t(i)], besty = vy[size_t(i)];
-                    float best = cost(bestx, besty, std::numeric_limits<float>::max());
+                    auto pen = [&](int ux, int uy) { return lambdaN * float(std::abs(ux - mx) + std::abs(uy - my)); };
+                    const int hx = vx[size_t(i)], hy = vy[size_t(i)];
+                    Pick best = startAt(C, P, x0, y0, x1, y1, hx, hy, pen(hx, hy), known(i));
                     auto tryIt = [&](int ux, int uy) {
-                        if (ux == bestx && uy == besty) return;
-                        const float c = cost(ux, uy, best);
-                        if (c < best) {
-                            best = c;
-                            bestx = ux;
-                            besty = uy;
-                        }
+                        if (ux == best.x && uy == best.y) return;
+                        tryVector(C, P, x0, y0, x1, y1, ux, uy, pen(ux, uy), best);
                     };
                     tryIt(mx, my);
                     for (int q = 0; q < n; ++q) tryIt(nxs[q], nys[q]);
-                    vx[size_t(i)] = bestx;
-                    vy[size_t(i)] = besty;
+                    settle(i, best);
                 }
         }
     }
@@ -401,7 +469,8 @@ void flowGrid(const std::vector<Plane>& pc, const std::vector<Plane>& pp, int bl
             float fx = float(vx[size_t(i)]), fy = float(vy[size_t(i)]);
             const int x0 = bx * block, y0 = by * block;
             const int x1 = std::min(x0 + block, C.w), y1 = std::min(y0 + block, C.h);
-            if (x0 < C.w && y0 < C.h) refineSubPixel(C, P, x0, y0, x1, y1, fx, fy);
+            // (From here on sadOf is the SAD of the refined vector.)
+            if (x0 < C.w && y0 < C.h) sadOf[size_t(i)] = refineSubPixel(C, P, x0, y0, x1, y1, fx, fy, known(i));
             outx[size_t(i)] = fx;
             outy[size_t(i)] = fy;
         }
@@ -438,31 +507,67 @@ void flowGrid(const std::vector<Plane>& pc, const std::vector<Plane>& pp, int bl
                 if (ux == mx && uy == my) continue;
                 // Only a small step: bigger disagreements were settled above.
                 if (std::fabs(ux - mx) > 1.f || std::fabs(uy - my) > 1.f) continue;
-                const float stay = blockSADf(C, P, x0, y0, x1, y1, ux, uy, std::numeric_limits<float>::max()) +
-                                   lambdaF * (std::fabs(ux - mx) + std::fabs(uy - my));
-                if (blockSADf(C, P, x0, y0, x1, y1, mx, my, stay) < stay) {
+                const float here = sadOf[size_t(i)];  // (the block's own vector: its SAD is known)
+                const float stay = here + lambdaF * (std::fabs(ux - mx) + std::fabs(uy - my));
+                const float c = blockSADf(C, P, x0, y0, x1, y1, mx, my, stay);
+                if (c < stay) {
                     outx[size_t(i)] = mx;
                     outy[size_t(i)] = my;
+                    sadOf[size_t(i)] = c;  // (less than `stay`, so it was added up to the end)
                 }
             }
     }
 }
 
-// Summed-area tables of luma and luma^2, for block detail in O(1).
+// Summed-area tables of luma and luma^2, for block detail in O(1). Only the
+// corners the partition asks about are kept: every 8th column and row, and
+// the picture's far edges. (A table with every pixel in it, in doubles, is as
+// big as the frame itself.) Each number kept is the same sum, added up in the
+// same order, as the full table would hold there.
 struct Integral {
     int w = 0, h = 0;
-    std::vector<double> s, s2;  // (w+1) * (h+1)
+    int nx = 0, ny = 0;         // columns / rows kept
+    std::vector<double> s, s2;  // nx * ny
+    static int kept(int n) { return n / 8 + 1 + (n % 8 ? 1 : 0); }
+    // Where column (or row) v is kept: v is a multiple of 8, or the far edge n.
+    static int slot(int v, int n) { return v % 8 == 0 ? v / 8 : kept(n) - 1; }
     void build(const Plane& p) {
         w = p.w; h = p.h;
-        s.assign(size_t(w + 1) * (h + 1), 0.0);
-        s2.assign(size_t(w + 1) * (h + 1), 0.0);
+        nx = kept(w); ny = kept(h);
+        // Each row's running sums, noted at the kept columns (rows don't
+        // depend on one another) ...
+        std::vector<double> rows(size_t(h) * nx), rows2(size_t(h) * nx);
+        parallelFor((h + kBand - 1) / kBand, [&](int b) {
+            for (int y = b * kBand, ye = std::min(h, y + kBand); y < ye; ++y) {
+                double* o = &rows[size_t(y) * nx];
+                double* o2 = &rows2[size_t(y) * nx];
+                o[0] = 0.0;
+                o2[0] = 0.0;
+                double rs = 0, rs2 = 0;
+                for (int x = 0; x < w; ++x) {
+                    double v = p.at(x, y);
+                    rs += v; rs2 += v * v;
+                    if ((x + 1) % 8 == 0 || x + 1 == w) {
+                        o[slot(x + 1, w)] = rs;
+                        o2[slot(x + 1, w)] = rs2;
+                    }
+                }
+            }
+        });
+        // ... then added up down the picture, row after row.
+        s.assign(size_t(nx) * ny, 0.0);
+        s2.assign(size_t(nx) * ny, 0.0);
+        std::vector<double> col(size_t(nx), 0.0), col2(size_t(nx), 0.0);
         for (int y = 0; y < h; ++y) {
-            double rs = 0, rs2 = 0;
-            for (int x = 0; x < w; ++x) {
-                double v = p.at(x, y);
-                rs += v; rs2 += v * v;
-                s[size_t(y + 1) * (w + 1) + x + 1] = s[size_t(y) * (w + 1) + x + 1] + rs;
-                s2[size_t(y + 1) * (w + 1) + x + 1] = s2[size_t(y) * (w + 1) + x + 1] + rs2;
+            const double* o = &rows[size_t(y) * nx];
+            const double* o2 = &rows2[size_t(y) * nx];
+            for (int j = 0; j < nx; ++j) {
+                col[size_t(j)] = col[size_t(j)] + o[j];
+                col2[size_t(j)] = col2[size_t(j)] + o2[j];
+            }
+            if ((y + 1) % 8 == 0 || y + 1 == h) {
+                std::copy(col.begin(), col.end(), s.begin() + std::ptrdiff_t(slot(y + 1, h)) * nx);
+                std::copy(col2.begin(), col2.end(), s2.begin() + std::ptrdiff_t(slot(y + 1, h)) * nx);
             }
         }
     }
@@ -470,7 +575,7 @@ struct Integral {
         x0 = std::max(0, x0); y0 = std::max(0, y0);
         x1 = std::min(w, x1); y1 = std::min(h, y1);
         if (x1 <= x0 || y1 <= y0) return 0.f;
-        auto at = [&](const std::vector<double>& t, int x, int y) { return t[size_t(y) * (w + 1) + x]; };
+        auto at = [&](const std::vector<double>& t, int x, int y) { return t[size_t(slot(y, h)) * nx + slot(x, w)]; };
         double n = double(x1 - x0) * (y1 - y0);
         double a = at(s, x1, y1) - at(s, x0, y1) - at(s, x1, y0) + at(s, x0, y0);
         double b = at(s2, x1, y1) - at(s2, x0, y1) - at(s2, x1, y0) + at(s2, x0, y0);
@@ -512,12 +617,14 @@ void partition(int x, int y, int s, int base, float variety, uint32_t seed, cons
 
 }  // namespace
 
-MotionField estimateMotion(const Image& cur, const Image& prev, const MotionSettings& s) {
+MotionField estimateMotion(const ImageRef& cur, const ImageRef& prev, const MotionSettings& s) {
     MotionField mf;
-    if (cur.empty() || prev.w != cur.w || prev.h != cur.h) return mf;
+    if (cur.empty() || prev.empty() || prev.w != cur.w || prev.h != cur.h) return mf;
 
     const int range = std::max(1, s.range);
-    std::vector<Plane> pc{lumaOf(cur)}, pp{lumaOf(prev)};
+    std::vector<Plane> pc, pp;
+    pc.push_back(lumaOf(cur));
+    pp.push_back(lumaOf(prev));
     for (int l = 0; l < 3 && (pc.back().w >> 1) >= 32 && (pc.back().h >> 1) >= 32; ++l) {
         pc.push_back(half(pc.back()));
         pp.push_back(half(pp.back()));
@@ -597,10 +704,7 @@ MotionField estimateMotion(const Image& cur, const Image& prev, const MotionSett
             efx = gfx[size_t(gcy) * gw + gcx];
             efy = gfy[size_t(gcy) * gw + gcx];
         }
-        auto cost = [&](int ux, int uy, float limit) {
-            float pen = lambda * float(std::abs(ux - ex) + std::abs(uy - ey));
-            return blockSAD(C, P, x0, y0, x1, y1, ux, uy, limit - pen) + pen;
-        };
+        auto pen = [&](int ux, int uy) { return lambda * float(std::abs(ux - ex) + std::abs(uy - ey)); };
         // Candidates: the expected vector, plus guide vectors under and around the block.
         int cand[41][2];
         int nc = 0;
@@ -615,31 +719,28 @@ MotionField estimateMotion(const Image& cur, const Image& prev, const MotionSett
                 if (!dup) { cand[nc][0] = vx; cand[nc][1] = vy; ++nc; }
             }
         if (s.codec && (ex || ey)) { cand[nc][0] = 0; cand[nc][1] = 0; ++nc; }
-        int bx = ex, by = ey;
-        float best = std::numeric_limits<float>::max();
-        for (int i = 0; i < nc; ++i) {
-            float c = cost(cand[i][0], cand[i][1], best);
-            if (c < best) { best = c; bx = cand[i][0]; by = cand[i][1]; }
-        }
+        Pick best{ex, ey, std::numeric_limits<float>::max(), 0.f, false};
+        for (int i = 0; i < nc; ++i)
+            tryVector(C, P, x0, y0, x1, y1, cand[i][0], cand[i][1], pen(cand[i][0], cand[i][1]), best);
         // Small diamond refinement.
         for (int it = 0; it < 4; ++it) {
             static const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
             bool moved = false;
             for (auto& d : d4) {
-                int ux = bx + d[0], uy = by + d[1];
+                int ux = best.x + d[0], uy = best.y + d[1];
                 if (std::abs(ux) > range || std::abs(uy) > range) continue;
-                float c = cost(ux, uy, best);
-                if (c < best) { best = c; bx = ux; by = uy; moved = true; }
+                const float before = best.cost;
+                tryVector(C, P, x0, y0, x1, y1, ux, uy, pen(ux, uy), best);
+                if (best.cost < before) moved = true;
             }
             if (!moved) break;
         }
-        float fx = float(bx), fy = float(by);
+        float fx = float(best.x), fy = float(best.y);
         if (s.codec) {
-            refineSubPixel(C, P, x0, y0, x1, y1, fx, fy);
+            const float here = refineSubPixel(C, P, x0, y0, x1, y1, fx, fy, best.whole ? &best.sad : nullptr);
             // A block that can't tell the difference takes the guide's fraction too.
             if ((fx != efx || fy != efy) && std::fabs(fx - efx) <= 1.f && std::fabs(fy - efy) <= 1.f) {
-                const float stay = blockSADf(C, P, x0, y0, x1, y1, fx, fy, std::numeric_limits<float>::max()) +
-                                   3.f * lambda * (std::fabs(fx - efx) + std::fabs(fy - efy));
+                const float stay = here + 3.f * lambda * (std::fabs(fx - efx) + std::fabs(fy - efy));
                 if (blockSADf(C, P, x0, y0, x1, y1, efx, efy, stay) < stay) {
                     fx = efx;
                     fy = efy;
@@ -655,9 +756,117 @@ MotionField estimateMotion(const Image& cur, const Image& prev, const MotionSett
     return mf;
 }
 
+size_t PackedField::bytes() const {
+    return (bx.capacity() + by.capacity()) * sizeof(uint16_t) + bsize.capacity() +
+           (qx.capacity() + qy.capacity()) * sizeof(int16_t) +
+           (whole.dx.capacity() + whole.dy.capacity()) * sizeof(float) + whole.blocks.capacity() * sizeof(Block);
+}
+
+MotionField unpack(const PackedField& p) {
+    if (!p.packed) return p.whole;
+    MotionField mf;
+    mf.cell = p.cell;
+    mf.base = p.base;
+    mf.cw = p.cw;
+    mf.ch = p.ch;
+    mf.w = p.w;
+    mf.h = p.h;
+    mf.sharp = p.sharp;
+    const size_t cells = size_t(p.cw) * p.ch, nb = p.qx.size();
+    mf.dx.assign(cells, 0.f);
+    mf.dy.assign(cells, 0.f);
+    mf.blocks.reserve(nb);
+    if (p.grid) {
+        for (size_t i = 0; i < nb; ++i) {
+            mf.dx[i] = float(p.qx[i]) * 0.25f;
+            mf.dy[i] = float(p.qy[i]) * 0.25f;
+            mf.blocks.push_back(Block{int(i % size_t(p.cw)) * p.cell, int(i / size_t(p.cw)) * p.cell, p.cell});
+        }
+        return mf;
+    }
+    for (size_t i = 0; i < nb; ++i) {
+        const Block b{int(p.bx[i]), int(p.by[i]), int(p.bsize[i])};
+        mf.blocks.push_back(b);
+        // The cells the block covers (as estimateMotion fills them in).
+        const float vx = float(p.qx[i]) * 0.25f, vy = float(p.qy[i]) * 0.25f;
+        const int x1 = std::min(b.x + b.size, p.w), y1 = std::min(b.y + b.size, p.h);
+        const int cx1 = std::min(p.cw, (x1 + p.cell - 1) / p.cell), cy1 = std::min(p.ch, (y1 + p.cell - 1) / p.cell);
+        for (int cy = b.y / p.cell; cy < cy1; ++cy)
+            for (int cx = b.x / p.cell; cx < cx1; ++cx) {
+                mf.dx[size_t(cy) * p.cw + cx] = vx;
+                mf.dy[size_t(cy) * p.cw + cx] = vy;
+            }
+    }
+    return mf;
+}
+
+PackedField pack(const MotionField& mf) {
+    PackedField p;
+    p.cell = mf.cell;
+    p.base = mf.base;
+    p.cw = mf.cw;
+    p.ch = mf.ch;
+    p.w = mf.w;
+    p.h = mf.h;
+    p.sharp = mf.sharp;
+    const size_t cells = size_t(mf.cw) * mf.ch, nb = mf.blocks.size();
+    bool ok = !mf.empty() && mf.cell > 0 && mf.dx.size() == cells && mf.dy.size() == cells && nb > 0;
+    if (ok) {
+        p.grid = nb == cells;
+        for (size_t i = 0; i < nb && p.grid; ++i) {
+            const Block& b = mf.blocks[i];
+            p.grid = b.x == int(i % size_t(mf.cw)) * mf.cell && b.y == int(i / size_t(mf.cw)) * mf.cell && b.size == mf.cell;
+        }
+        p.qx.resize(nb);
+        p.qy.resize(nb);
+        if (!p.grid) {
+            p.bx.resize(nb);
+            p.by.resize(nb);
+            p.bsize.resize(nb);
+        }
+        for (size_t i = 0; i < nb && ok; ++i) {
+            const Block& b = mf.blocks[i];
+            size_t c = i;
+            if (!p.grid) {
+                ok = b.x >= 0 && b.y >= 0 && b.x <= 0xffff && b.y <= 0xffff && b.size > 0 && b.size <= 0xff &&
+                     b.x / mf.cell < mf.cw && b.y / mf.cell < mf.ch;
+                if (!ok) break;
+                p.bx[i] = uint16_t(b.x);
+                p.by[i] = uint16_t(b.y);
+                p.bsize[i] = uint8_t(b.size);
+                c = size_t(b.y / mf.cell) * mf.cw + size_t(b.x / mf.cell);
+            }
+            const float qx = mf.dx[c] * 4.f, qy = mf.dy[c] * 4.f;
+            ok = std::fabs(qx) <= 32000.f && std::fabs(qy) <= 32000.f;  // (false for a NaN, too)
+            if (ok) {
+                p.qx[i] = int16_t(std::lround(qx));
+                p.qy[i] = int16_t(std::lround(qy));
+            }
+        }
+    }
+    if (ok) {
+        // Only if unpacking gives back the very same field, bit for bit.
+        p.packed = true;
+        const MotionField back = unpack(p);
+        ok = back.cell == mf.cell && back.base == mf.base && back.cw == mf.cw && back.ch == mf.ch &&
+             back.w == mf.w && back.h == mf.h && back.sharp == mf.sharp && back.blocks.size() == nb &&
+             std::memcmp(back.dx.data(), mf.dx.data(), cells * sizeof(float)) == 0 &&
+             std::memcmp(back.dy.data(), mf.dy.data(), cells * sizeof(float)) == 0;
+        for (size_t i = 0; i < nb && ok; ++i)
+            ok = back.blocks[i].x == mf.blocks[i].x && back.blocks[i].y == mf.blocks[i].y &&
+                 back.blocks[i].size == mf.blocks[i].size;
+    }
+    p.packed = ok;
+    if (!ok) {
+        p = PackedField();
+        p.whole = mf;
+    }
+    return p;
+}
+
 namespace {
 
-inline void sampleBilinear(const Image& img, float fx, float fy, float* out) {
+inline void sampleBilinear(const ImageRef& img, float fx, float fy, float* out) {
     fx = std::min(std::max(fx, 0.f), float(img.w - 1));
     fy = std::min(std::max(fy, 0.f), float(img.h - 1));
     int x0 = int(fx), y0 = int(fy);
@@ -679,14 +888,28 @@ inline void sampleBilinear(const Image& img, float fx, float fy, float* out) {
 // hundred frames stays crisp instead of going soft. Limited to the range of
 // the four pixels around the point, so it can't ring. A whole-pixel move is
 // an exact copy.
-inline void sampleSharp(const Image& img, float fx, float fy, float* out) {
-    fx = std::min(std::max(fx, 0.f), float(img.w - 1));
-    fy = std::min(std::max(fy, 0.f), float(img.h - 1));
+//
+// In two parts. Where the point falls and how its sixteen neighbours are
+// weighted depends only on the point and the picture's size, so when two
+// pictures are moved by the same vector (the state, and the real frame the
+// residual is measured from) that part is worked out once for both.
+struct SharpTaps {
+    bool whole;  // a whole-pixel move: copy pixel (xs[1], ys[1])
+    int xs[4], ys[4];
+    float wx[4], wy[4];
+};
+
+inline SharpTaps sharpTaps(int w, int h, float fx, float fy) {
+    SharpTaps t;
+    fx = std::min(std::max(fx, 0.f), float(w - 1));
+    fy = std::min(std::max(fy, 0.f), float(h - 1));
     const int x1 = int(fx), y1 = int(fy);
     const float tx = fx - x1, ty = fy - y1;
-    if (tx == 0.f && ty == 0.f) {
-        std::memcpy(out, img.row(y1) + size_t(x1) * 4, 4 * sizeof(float));
-        return;
+    t.whole = tx == 0.f && ty == 0.f;
+    if (t.whole) {
+        t.xs[1] = x1;
+        t.ys[1] = y1;
+        return t;
     }
     auto weights = [](float t, float* w) {
         const float t2 = t * t, t3 = t2 * t;
@@ -695,19 +918,27 @@ inline void sampleSharp(const Image& img, float fx, float fy, float* out) {
         w[2] = -1.5f * t3 + 2.f * t2 + 0.5f * t;
         w[3] = 0.5f * t3 - 0.5f * t2;
     };
-    float wx[4], wy[4];
-    weights(tx, wx);
-    weights(ty, wy);
-    int xs[4], ys[4];
+    weights(tx, t.wx);
+    weights(ty, t.wy);
     for (int k = 0; k < 4; ++k) {
-        xs[k] = std::min(std::max(x1 - 1 + k, 0), img.w - 1);
-        ys[k] = std::min(std::max(y1 - 1 + k, 0), img.h - 1);
+        t.xs[k] = std::min(std::max(x1 - 1 + k, 0), w - 1);
+        t.ys[k] = std::min(std::max(y1 - 1 + k, 0), h - 1);
     }
+    return t;
+}
+
+inline void sampleSharp(const ImageRef& img, const SharpTaps& t, float* out) {
+    if (t.whole) {
+        std::memcpy(out, img.row(t.ys[1]) + size_t(t.xs[1]) * 4, 4 * sizeof(float));
+        return;
+    }
+    const int* xs = t.xs;
+    const int* ys = t.ys;
     float acc[4] = {0, 0, 0, 0};
     for (int j = 0; j < 4; ++j) {
         const float* row = img.row(ys[j]);
         for (int i = 0; i < 4; ++i) {
-            const float w = wx[i] * wy[j];
+            const float w = t.wx[i] * t.wy[j];
             const float* p = row + size_t(xs[i]) * 4;
             for (int k = 0; k < 4; ++k) acc[k] += w * p[k];
         }
@@ -754,52 +985,73 @@ struct Plan {
     std::vector<int> flatten;    // indices into mf.blocks
 };
 
-void predictPlan(const Image& ref, const Plan& pl, const std::vector<float>* sdx,
-                 const std::vector<float>* sdy, float scale, Image& out) {
+// One row of out(p) = ref(p + scale * v(p)), for `n` pictures of one size
+// moved by the same vectors: refs[m] into outs[m] (ref.w pixels each).
+void predictRow(const ImageRef* refs, int n, const Plan& pl, const std::vector<float>* sdx,
+                const std::vector<float>* sdy, float scale, int y, float* const* outs) {
     const MotionField& mf = pl.mf;
-    if (out.w != ref.w || out.h != ref.h) out = Image(ref.w, ref.h);
+    const ImageRef& ref = refs[0];
     if (mf.empty() || mf.w != ref.w || mf.h != ref.h) {
-        out.px = ref.px;
+        for (int m = 0; m < n; ++m) std::memcpy(outs[m], refs[m].row(y), size_t(ref.w) * 4 * sizeof(float));
         return;
     }
     const bool smooth = sdx && sdy;
-    parallelFor(ref.h, [&](int y) {
-        float* d = out.row(y);
-        const int cy = std::min(y / mf.cell, mf.ch - 1);
-        for (int x = 0; x < ref.w; ++x, d += 4) {
-            const int cx = std::min(x / mf.cell, mf.cw - 1);
-            const size_t c = size_t(cy) * mf.cw + cx;
-            const uint8_t m = pl.mode.empty() ? uint8_t(kNormal) : pl.mode[c];
-            if (m == kStuck) {
-                std::memcpy(d, ref.row(y) + size_t(x) * 4, 4 * sizeof(float));
-                continue;
-            }
-            if (m == kStreak) {
-                sampleBilinear(ref, float(x), pl.anchor[c], d);
-                continue;
-            }
-            float vx, vy;
-            if (smooth) {
-                float gx = (x + 0.5f) / mf.cell - 0.5f, gy = (y + 0.5f) / mf.cell - 0.5f;
-                gx = std::min(std::max(gx, 0.f), float(mf.cw - 1));
-                gy = std::min(std::max(gy, 0.f), float(mf.ch - 1));
-                int x0 = int(gx), y0 = int(gy);
-                int x1 = std::min(x0 + 1, mf.cw - 1), y1 = std::min(y0 + 1, mf.ch - 1);
-                float tx = gx - x0, ty = gy - y0;
-                auto lerp2 = [&](const std::vector<float>& f) {
-                    float a = f[size_t(y0) * mf.cw + x0], b = f[size_t(y0) * mf.cw + x1];
-                    float cc = f[size_t(y1) * mf.cw + x0], dd = f[size_t(y1) * mf.cw + x1];
-                    float top = a + (b - a) * tx, bot = cc + (dd - cc) * tx;
-                    return top + (bot - top) * ty;
-                };
-                vx = lerp2(*sdx);
-                vy = lerp2(*sdy);
-            } else {
-                vx = mf.dx[c];
-                vy = mf.dy[c];
-            }
-            if (mf.sharp) sampleSharp(ref, x + vx * scale, y + vy * scale, d);
-            else sampleBilinear(ref, x + vx * scale, y + vy * scale, d);
+    const int cy = std::min(y / mf.cell, mf.ch - 1);
+    // cx = min(x / cell, cw - 1), counted along the row (dividing for every
+    // pixel costs as much as the pixel does, where the picture isn't moving).
+    int cx = 0, cellEnd = mf.cell;
+    for (int x = 0; x < ref.w; ++x) {
+        if (x == cellEnd && cx < mf.cw - 1) {
+            ++cx;
+            cellEnd += mf.cell;
+        }
+        const size_t c = size_t(cy) * mf.cw + cx;
+        const size_t at = size_t(x) * 4;
+        const uint8_t mode = pl.mode.empty() ? uint8_t(kNormal) : pl.mode[c];
+        if (mode == kStuck) {
+            for (int m = 0; m < n; ++m) std::memcpy(outs[m] + at, refs[m].row(y) + at, 4 * sizeof(float));
+            continue;
+        }
+        if (mode == kStreak) {
+            for (int m = 0; m < n; ++m) sampleBilinear(refs[m], float(x), pl.anchor[c], outs[m] + at);
+            continue;
+        }
+        float vx, vy;
+        if (smooth) {
+            float gx = (x + 0.5f) / mf.cell - 0.5f, gy = (y + 0.5f) / mf.cell - 0.5f;
+            gx = std::min(std::max(gx, 0.f), float(mf.cw - 1));
+            gy = std::min(std::max(gy, 0.f), float(mf.ch - 1));
+            int x0 = int(gx), y0 = int(gy);
+            int x1 = std::min(x0 + 1, mf.cw - 1), y1 = std::min(y0 + 1, mf.ch - 1);
+            float tx = gx - x0, ty = gy - y0;
+            auto lerp2 = [&](const std::vector<float>& f) {
+                float a = f[size_t(y0) * mf.cw + x0], b = f[size_t(y0) * mf.cw + x1];
+                float cc = f[size_t(y1) * mf.cw + x0], dd = f[size_t(y1) * mf.cw + x1];
+                float top = a + (b - a) * tx, bot = cc + (dd - cc) * tx;
+                return top + (bot - top) * ty;
+            };
+            vx = lerp2(*sdx);
+            vy = lerp2(*sdy);
+        } else {
+            vx = mf.dx[c];
+            vy = mf.dy[c];
+        }
+        if (mf.sharp) {
+            const SharpTaps taps = sharpTaps(ref.w, ref.h, x + vx * scale, y + vy * scale);
+            for (int m = 0; m < n; ++m) sampleSharp(refs[m], taps, outs[m] + at);
+        } else {
+            for (int m = 0; m < n; ++m) sampleBilinear(refs[m], x + vx * scale, y + vy * scale, outs[m] + at);
+        }
+    }
+}
+
+void predictPlan(const ImageRef& ref, const Plan& pl, const std::vector<float>* sdx,
+                 const std::vector<float>* sdy, float scale, Image& out) {
+    if (out.w != ref.w || out.h != ref.h) out = Image(ref.w, ref.h);
+    parallelFor((ref.h + kBand - 1) / kBand, [&](int b) {
+        for (int y = b * kBand, ye = std::min(ref.h, y + kBand); y < ye; ++y) {
+            float* const o = out.row(y);
+            predictRow(&ref, 1, pl, sdx, sdy, scale, y, &o);
         }
     });
 }
@@ -895,10 +1147,21 @@ Plan makePlan(const MotionField& src, const StepSettings& s, int k, int imgH) {
     return pl;
 }
 
-float maxValue(const Image& img) {
+// The brightest value in the picture (at least 1). Worked out a band of rows
+// at a time: the largest of the bands' largest is the largest of all.
+float maxValue(const ImageRef& img) {
+    const int bands = (img.h + kBand - 1) / kBand;
+    std::vector<float> most(size_t(std::max(bands, 0)), 1.f);
+    parallelFor(bands, [&](int b) {
+        float m = 1.f;
+        for (int y = b * kBand, ye = std::min(img.h, y + kBand); y < ye; ++y) {
+            const float* p = img.row(y);
+            for (int x = 0; x < img.w; ++x, p += 4) m = std::max(m, std::max(p[0], std::max(p[1], p[2])));
+        }
+        most[size_t(b)] = m;
+    });
     float m = 1.f;
-    for (size_t i = 0; i < img.px.size(); i += 4)
-        m = std::max(m, std::max(img.px[i], std::max(img.px[i + 1], img.px[i + 2])));
+    for (float v : most) m = std::max(m, v);
     return m;
 }
 
@@ -918,7 +1181,7 @@ inline void fromYCC(float y, float cb, float cr, float* p) {
 
 }  // namespace
 
-void predict(const Image& ref, const MotionField& mf, float scale, bool smooth, Image& out) {
+void predict(const ImageRef& ref, const MotionField& mf, float scale, bool smooth, Image& out) {
     Plan pl;
     pl.mf = mf;
     std::vector<float> sdx, sdy;
@@ -997,7 +1260,7 @@ std::vector<StepSpec> schedule(int start, int t, const TimeSettings& ts) {
     return out;
 }
 
-void step(Image& state, const Image* resCur, const Image* resPrev, const Image* healTo,
+void step(Image& state, const ImageRef& resCur, const ImageRef& resPrev, const ImageRef& healTo,
           const MotionField& mfIn, const StepSettings& s, int k, Scratch& sc) {
     if (state.empty()) return;
     Plan pl = makePlan(mfIn, s, k, state.h);
@@ -1011,16 +1274,14 @@ void step(Image& state, const Image* resCur, const Image* resPrev, const Image* 
     const std::vector<float>* px = s.smooth ? &sdx : nullptr;
     const std::vector<float>* py = s.smooth ? &sdy : nullptr;
 
-    predictPlan(state, pl, px, py, s.motionScale, sc.predState);
     const ColourSettings& col = s.colour;
     const bool drift = col.chromaDrift > 0.f;
-    if (drift) predictPlan(state, pl, px, py, s.motionScale * (1.f + 2.f * col.chromaDrift), sc.predDrift);
-
-    const bool useRes = s.residual > 0.f && resCur && resPrev && resCur->w == state.w &&
-                        resCur->h == state.h && resPrev->w == state.w && resPrev->h == state.h;
-    if (useRes) predictPlan(*resPrev, pl, px, py, s.motionScale, sc.predReal);
-    const bool heal = s.heal > 0.f && healTo && healTo->w == state.w && healTo->h == state.h;
-    const float hi = maxValue(useRes ? *resCur : (heal ? *healTo : state));
+    const float driftScale = s.motionScale * (1.f + 2.f * col.chromaDrift);
+    const bool useRes = s.residual > 0.f && !resCur.empty() && !resPrev.empty() && resCur.w == state.w &&
+                        resCur.h == state.h && resPrev.w == state.w && resPrev.h == state.h;
+    const bool heal = s.heal > 0.f && !healTo.empty() && healTo.w == state.w && healTo.h == state.h;
+    const ImageRef old(state);
+    const float hi = maxValue(useRes ? resCur : (heal ? healTo : old));
 
     const float chromaGain = 1.f + 1.5f * col.bleed;
     const float sat = 1.f + 0.025f * col.satBuild;
@@ -1031,80 +1292,105 @@ void step(Image& state, const Image* resCur, const Image* resPrev, const Image* 
     const bool plainRGB = !drift && !rotate && !errs && col.bleed == 0.f;
     const MotionField& mf = pl.mf;
 
-    parallelFor(state.h, [&](int y) {
-        const float* ps = sc.predState.row(y);
-        const float* pd = drift ? sc.predDrift.row(y) : nullptr;
-        const float* pr = useRes ? sc.predReal.row(y) : nullptr;
-        const float* rc = useRes ? resCur->row(y) : nullptr;
-        const float* hc = heal ? healTo->row(y) : nullptr;
-        float* o = state.row(y);
-        const int cy = std::min(y / mf.cell, std::max(0, mf.ch - 1));
-        for (int x = 0; x < state.w; ++x) {
-            const size_t i = size_t(x) * 4;
-            const size_t c = mf.empty() ? 0 : size_t(cy) * mf.cw + std::min(x / mf.cell, mf.cw - 1);
-            const bool stuck = !pl.mode.empty() && pl.mode[c] == kStuck;
-            if (plainRGB) {
-                // No colour controls: same maths in RGB, much cheaper.
+    // The new picture is built in the spare frame, a row at a time: the moved
+    // state goes straight into its row, and the other moved pictures a row
+    // needs (the colour moved further, the real frame before) only ever exist
+    // as one row each. Nothing else the size of a frame is needed.
+    Image& next = sc.next;
+    if (next.w != state.w || next.h != state.h || next.px.size() != state.px.size()) next = Image(state.w, state.h);
+    const size_t rowFloats = size_t(state.w) * 4;
+    const ImageRef moved[2] = {old, resPrev};  // (moved by the same vectors)
+    parallelFor((state.h + kBand - 1) / kBand, [&](int band) {
+        std::vector<float> driftRow(drift ? rowFloats : 0), realRow(useRes ? rowFloats : 0);
+        for (int y = band * kBand, ye = std::min(state.h, y + kBand); y < ye; ++y) {
+            float* o = next.row(y);
+            float* const rows[2] = {o, realRow.data()};
+            float* const driftRows[1] = {driftRow.data()};
+            predictRow(moved, useRes ? 2 : 1, pl, px, py, s.motionScale, y, rows);
+            if (drift) predictRow(&old, 1, pl, px, py, driftScale, y, driftRows);
+            const float* ps = o;  // (each pixel is read before it is written over)
+            const float* pd = drift ? driftRow.data() : nullptr;
+            const float* pr = useRes ? realRow.data() : nullptr;
+            const float* rc = useRes ? resCur.row(y) : nullptr;
+            const float* hc = heal ? healTo.row(y) : nullptr;
+            const int cy = std::min(y / mf.cell, std::max(0, mf.ch - 1));
+            int cx = 0, cellEnd = mf.cell;  // cx = min(x / cell, cw - 1), counted along
+            for (int x = 0; x < state.w; ++x) {
+                if (x == cellEnd && cx < mf.cw - 1) {
+                    ++cx;
+                    cellEnd += mf.cell;
+                }
+                const size_t i = size_t(x) * 4;
+                const size_t c = mf.empty() ? 0 : size_t(cy) * mf.cw + cx;
+                const bool stuck = !pl.mode.empty() && pl.mode[c] == kStuck;
+                if (plainRGB) {
+                    // No colour controls: same maths in RGB, much cheaper.
+                    const float a = rc ? rc[i + 3] : ps[i + 3];
+                    for (int ch = 0; ch < 3; ++ch) {
+                        float v = ps[i + ch];
+                        if (pr && !stuck) v += s.residual * (rc[i + ch] - pr[i + ch]);
+                        if (hc) v += (hc[i + ch] - v) * s.heal;
+                        o[i + ch] = std::min(std::max(v, 0.f), hi);
+                    }
+                    o[i + 3] = a;
+                    continue;
+                }
+                const float a = rc ? rc[i + 3] : ps[i + 3];
+                float Y, Cb, Cr;
+                toYCC(ps + i, Y, Cb, Cr);
+                if (pd) { float y2; toYCC(pd + i, y2, Cb, Cr); }
+                if (pr && !stuck) {
+                    float y1, b1, r1, y0, b0, r0;
+                    toYCC(rc + i, y1, b1, r1);
+                    toYCC(pr + i, y0, b0, r0);
+                    Y += s.residual * (y1 - y0);
+                    Cb += s.residual * chromaGain * (b1 - b0);
+                    Cr += s.residual * chromaGain * (r1 - r0);
+                }
+                if (rotate) {
+                    float nb = Cb * ca - Cr * sa, nr = Cb * sa + Cr * ca;
+                    Cb = nb; Cr = nr;
+                }
+                if (errs) {
+                    const size_t e = size_t(std::min(y / 4, pl.ech - 1)) * pl.ecw + std::min(x / 4, pl.ecw - 1);
+                    Y += pl.dY[e]; Cb += pl.dCb[e]; Cr += pl.dCr[e];
+                }
+                float rgb[3];
+                fromYCC(Y, Cb, Cr, rgb);
                 for (int ch = 0; ch < 3; ++ch) {
-                    float v = ps[i + ch];
-                    if (pr && !stuck) v += s.residual * (rc[i + ch] - pr[i + ch]);
+                    float v = rgb[ch];
                     if (hc) v += (hc[i + ch] - v) * s.heal;
                     o[i + ch] = std::min(std::max(v, 0.f), hi);
                 }
-                o[i + 3] = rc ? rc[i + 3] : ps[i + 3];
-                continue;
+                o[i + 3] = a;
             }
-            float Y, Cb, Cr;
-            toYCC(ps + i, Y, Cb, Cr);
-            if (pd) { float y2; toYCC(pd + i, y2, Cb, Cr); }
-            if (pr && !stuck) {
-                float y1, b1, r1, y0, b0, r0;
-                toYCC(rc + i, y1, b1, r1);
-                toYCC(pr + i, y0, b0, r0);
-                Y += s.residual * (y1 - y0);
-                Cb += s.residual * chromaGain * (b1 - b0);
-                Cr += s.residual * chromaGain * (r1 - r0);
-            }
-            if (rotate) {
-                float nb = Cb * ca - Cr * sa, nr = Cb * sa + Cr * ca;
-                Cb = nb; Cr = nr;
-            }
-            if (errs) {
-                const size_t e = size_t(std::min(y / 4, pl.ech - 1)) * pl.ecw + std::min(x / 4, pl.ecw - 1);
-                Y += pl.dY[e]; Cb += pl.dCb[e]; Cr += pl.dCr[e];
-            }
-            float rgb[3];
-            fromYCC(Y, Cb, Cr, rgb);
-            for (int ch = 0; ch < 3; ++ch) {
-                float v = rgb[ch];
-                if (hc) v += (hc[i + ch] - v) * s.heal;
-                o[i + ch] = std::min(std::max(v, 0.f), hi);
-            }
-            o[i + 3] = rc ? rc[i + 3] : ps[i + 3];
         }
     });
 
     // Flattened blocks: one flat colour each (a block that lost its AC data).
     parallelFor(int(pl.flatten.size()), [&](int fi) {
         const Block& b = mf.blocks[pl.flatten[fi]];
-        const int x1 = std::min(b.x + b.size, state.w), y1 = std::min(b.y + b.size, state.h);
+        const int x1 = std::min(b.x + b.size, next.w), y1 = std::min(b.y + b.size, next.h);
         double sum[3] = {0, 0, 0};
         int n = 0;
         for (int y = b.y; y < y1; ++y)
             for (int x = b.x; x < x1; ++x, ++n) {
-                const float* p = state.row(y) + size_t(x) * 4;
+                const float* p = next.row(y) + size_t(x) * 4;
                 sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2];
             }
         if (!n) return;
         for (int y = b.y; y < y1; ++y)
             for (int x = b.x; x < x1; ++x) {
-                float* p = state.row(y) + size_t(x) * 4;
+                float* p = next.row(y) + size_t(x) * 4;
                 p[0] = float(sum[0] / n); p[1] = float(sum[1] / n); p[2] = float(sum[2] / n);
             }
     });
+
+    // The picture just built is the state now; the old one is the spare.
+    state.px.swap(next.px);
 }
 
-uint64_t fingerprint(const Image& img) {
+uint64_t fingerprint(const ImageRef& img) {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](uint32_t v) {
         h ^= v;
