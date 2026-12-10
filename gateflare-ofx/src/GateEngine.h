@@ -20,6 +20,7 @@
 // and B) with a blend between them.
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <vector>
 
@@ -140,5 +141,12 @@ void parallelFor(int n, const std::function<void(int)>& fn);
 
 // Render `in` with gate flare into `out` (same size as `in`).
 void render(const Image& in, const Settings& s, Image& out);
+
+// The same, straight from one piece of memory into another (a host's own
+// images), so a frame is never copied on the way in or out: w x h RGBA float
+// pixels, rows inRowBytes / outRowBytes apart (either may be negative). The
+// two must not overlap.
+void render(const float* in, std::ptrdiff_t inRowBytes, int w, int h, const Settings& s, float* out,
+            std::ptrdiff_t outRowBytes);
 
 }  // namespace gate

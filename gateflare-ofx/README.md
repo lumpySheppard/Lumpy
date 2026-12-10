@@ -165,6 +165,23 @@ highlights.
 It works on single frames, so it doesn't need handles or other frames,
 and it renders the same however the timeline is played or scrubbed.
 
+## Memory and speed
+
+- The flare is built straight from the host's frame into the host's
+  output: the plugin no longer makes its own copies of the picture.
+- Lights are only looked for in strips along the edges that flare, since
+  that is all a flare reads, and nothing full-size is kept while the flares
+  are drawn.
+- Measured in the test host on a 4-core machine, default settings: the
+  plugin's own memory per frame went from about 175 MB to 16 MB at 1080p
+  (700 MB to 64 MB at UHD), and a frame takes about a third of the time
+  (roughly 260 ms to 95 ms at 1080p). The picture is identical, bit for
+  bit, to 1.16.
+- Nothing is kept between frames.
+- A broken pixel in a light (not a number, or infinite, which a node
+  upstream can produce) used to crash a pinch flare, and the host with it.
+  That light is now skipped.
+
 ## Build
 
 ```

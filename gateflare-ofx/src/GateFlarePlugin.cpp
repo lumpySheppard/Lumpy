@@ -823,6 +823,38 @@ OfxStatus isIdentity(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs, O
     return kOfxStatOK;
 }
 
+// A host image, given back when it goes out of scope (also if the render
+// fails part-way through).
+struct HostImage {
+    OfxPropertySetHandle h = nullptr;
+    HostImage() = default;
+    HostImage(const HostImage&) = delete;
+    HostImage& operator=(const HostImage&) = delete;
+    ~HostImage() {
+        if (h) gFx->clipReleaseImage(h);
+    }
+};
+
+// True if float pixels can be read and written right where they are.
+bool floatAligned(const void* data, int rowBytes) {
+    return reinterpret_cast<std::uintptr_t>(data) % alignof(float) == 0 && rowBytes % int(alignof(float)) == 0;
+}
+
+// True if two w x h RGBA float images (rows aRowBytes / bRowBytes apart) share
+// no memory. A frame can only be rendered straight from one into the other
+// if so: the flare for one pixel reads the source far from that pixel.
+bool apart(const void* a, int aRowBytes, const void* b, int bRowBytes, int w, int h) {
+    const auto first = [&](const void* p, int rowBytes) {
+        const std::uintptr_t top = reinterpret_cast<std::uintptr_t>(p);
+        return std::min(top, top + std::uintptr_t(std::ptrdiff_t(h - 1) * rowBytes));
+    };
+    const auto last = [&](const void* p, int rowBytes) {
+        const std::uintptr_t top = reinterpret_cast<std::uintptr_t>(p);
+        return std::max(top, top + std::uintptr_t(std::ptrdiff_t(h - 1) * rowBytes)) + size_t(w) * 4 * sizeof(float);
+    };
+    return last(a, aRowBytes) <= first(b, bRowBytes) || last(b, bRowBytes) <= first(a, aRowBytes);
+}
+
 OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     Instance* in = getInstance(effect);
     if (!in) return kOfxStatErrBadHandle;
@@ -832,40 +864,61 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     gProp->propGetIntN(inArgs, kOfxImageEffectPropRenderWindow, 4, &win.x1);
     const gate::Settings s = read(in, t);
 
-    OfxPropertySetHandle sh = nullptr;
-    if (gFx->clipGetImage(in->src, t, nullptr, &sh) != kOfxStatOK || !sh) return kOfxStatFailed;
+    HostImage src;
+    if (gFx->clipGetImage(in->src, t, nullptr, &src.h) != kOfxStatOK || !src.h) {
+        src.h = nullptr;
+        return kOfxStatFailed;
+    }
     void* sd = nullptr;
     int srb = 0;
     OfxRectI sb;
     char* depth = nullptr;
     char* comps = nullptr;
-    gProp->propGetPointer(sh, kOfxImagePropData, 0, &sd);
-    gProp->propGetInt(sh, kOfxImagePropRowBytes, 0, &srb);
-    gProp->propGetIntN(sh, kOfxImagePropBounds, 4, &sb.x1);
-    gProp->propGetString(sh, kOfxImageEffectPropPixelDepth, 0, &depth);
-    gProp->propGetString(sh, kOfxImageEffectPropComponents, 0, &comps);
+    gProp->propGetPointer(src.h, kOfxImagePropData, 0, &sd);
+    gProp->propGetInt(src.h, kOfxImagePropRowBytes, 0, &srb);
+    gProp->propGetIntN(src.h, kOfxImagePropBounds, 4, &sb.x1);
+    gProp->propGetString(src.h, kOfxImageEffectPropPixelDepth, 0, &depth);
+    gProp->propGetString(src.h, kOfxImageEffectPropComponents, 0, &comps);
     const int w = sb.x2 - sb.x1, h = sb.y2 - sb.y1;
     if (!sd || w <= 0 || h <= 0 || !depth || !comps || std::strcmp(depth, kOfxBitDepthFloat) ||
-        std::strcmp(comps, kOfxImageComponentRGBA)) {
-        gFx->clipReleaseImage(sh);
+        std::strcmp(comps, kOfxImageComponentRGBA))
         return kOfxStatErrUnsupported;
-    }
-    gate::Image img(w, h), out;
-    for (int y = 0; y < h; ++y)
-        std::memcpy(img.row(y), static_cast<const char*>(sd) + std::ptrdiff_t(y) * srb, size_t(w) * 4 * sizeof(float));
-    gFx->clipReleaseImage(sh);
-    gate::render(img, s, out);
 
-    OfxPropertySetHandle dh = nullptr;
-    if (gFx->clipGetImage(in->dst, t, nullptr, &dh) != kOfxStatOK || !dh) return kOfxStatFailed;
+    HostImage dst;
+    if (gFx->clipGetImage(in->dst, t, nullptr, &dst.h) != kOfxStatOK || !dst.h) {
+        dst.h = nullptr;
+        return kOfxStatFailed;
+    }
     void* dd = nullptr;
     int drb = 0;
     OfxRectI db;
-    gProp->propGetPointer(dh, kOfxImagePropData, 0, &dd);
-    gProp->propGetInt(dh, kOfxImagePropRowBytes, 0, &drb);
-    gProp->propGetIntN(dh, kOfxImagePropBounds, 4, &db.x1);
+    gProp->propGetPointer(dst.h, kOfxImagePropData, 0, &dd);
+    gProp->propGetInt(dst.h, kOfxImagePropRowBytes, 0, &drb);
+    gProp->propGetIntN(dst.h, kOfxImagePropBounds, 4, &db.x1);
     const int x1 = std::max(win.x1, db.x1), x2 = std::min(win.x2, db.x2);
     const int y1 = std::max(win.y1, db.y1), y2 = std::min(win.y2, db.y2);
+
+    // The usual case: the host wants the whole frame, the same frame it gave.
+    // Then the picture is read from the host's image and written to the host's
+    // image as they are, with no copies of the frame in between (at UHD each
+    // would be 130 MB).
+    if (dd && x1 == sb.x1 && x2 == sb.x2 && y1 == sb.y1 && y2 == sb.y2 && floatAligned(sd, srb) &&
+        floatAligned(dd, drb)) {
+        float* d = reinterpret_cast<float*>(static_cast<char*>(dd) + std::ptrdiff_t(sb.y1 - db.y1) * drb) +
+                   std::ptrdiff_t(sb.x1 - db.x1) * 4;
+        if (apart(sd, srb, d, drb, w, h)) {
+            gate::render(static_cast<const float*>(sd), srb, w, h, s, d, drb);
+            return kOfxStatOK;
+        }
+    }
+
+    // Otherwise (a host asking for part of the frame, giving an output of
+    // another size, or using one piece of memory for both): render the whole
+    // frame to one side and copy over the part that's wanted.
+    gate::Image img(w, h), out;
+    for (int y = 0; y < h; ++y)
+        std::memcpy(img.row(y), static_cast<const char*>(sd) + std::ptrdiff_t(y) * srb, size_t(w) * 4 * sizeof(float));
+    gate::render(img, s, out);
     gate::parallelFor(std::max(0, y2 - y1), [&](int j) {
         const int y = y1 + j;
         float* d = reinterpret_cast<float*>(static_cast<char*>(dd) + std::ptrdiff_t(y - db.y1) * drb) +
@@ -880,7 +933,6 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             std::memcpy(d, out.row(sy) + size_t(sx) * 4, 4 * sizeof(float));
         }
     });
-    gFx->clipReleaseImage(dh);
     return kOfxStatOK;
 }
 
@@ -907,7 +959,7 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
 
 void setHost(OfxHost* host) { gHost = host; }
 
-OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, 1, 16, setHost, mainEntry};
+OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, 1, 17, setHost, mainEntry};
 
 }  // namespace
 

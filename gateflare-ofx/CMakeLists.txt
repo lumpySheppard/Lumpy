@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(GateFlare VERSION 1.16.0 LANGUAGES CXX)
+project(GateFlare VERSION 1.17.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -50,6 +50,8 @@ endif()
 add_executable(gate_cli tools/gate_cli.cpp)
 target_link_libraries(gate_cli PRIVATE gate_engine)
 add_executable(make_test_clip tools/make_test_clip.cpp)
+add_executable(broken_pixel_check tools/broken_pixel_check.cpp)
+target_link_libraries(broken_pixel_check PRIVATE gate_engine)
 
 if(NOT WIN32)
   add_executable(minihost ${CMAKE_CURRENT_SOURCE_DIR}/../ofx-testhost/minihost.cpp)
@@ -58,6 +60,9 @@ if(NOT WIN32)
   enable_testing()
   set(GF $<TARGET_FILE:GateFlare>)
   set(CLIP ${CMAKE_BINARY_DIR}/bar.rgb)
+  # A pixel that is not a number, or infinite, in a light: no crash, and
+  # nothing broken in the picture, for every look and shape.
+  add_test(NAME broken_pixels_are_harmless COMMAND broken_pixel_check)
   add_test(NAME make_clip COMMAND make_test_clip 192 108 ${CLIP})
   set(SIDECLIP ${CMAKE_BINARY_DIR}/side.rgb)
   add_test(NAME make_side_clip COMMAND make_test_clip 192 108 ${SIDECLIP} side)

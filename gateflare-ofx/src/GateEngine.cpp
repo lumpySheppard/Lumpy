@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <thread>
 
 #include "Encodings.h"
@@ -73,43 +75,129 @@ std::vector<float> blurProfile(const std::vector<float>& p, int n, float radius)
     return a;
 }
 
-// Running min (or max) over a (2r+1) window along rows, then columns (a
-// square window). Monotonic deque, O(1) per pixel.
-void slidingExtreme(std::vector<float>& p, int w, int h, int r, bool takeMax) {
-    auto better = [takeMax](float a, float b) { return takeMax ? a >= b : a <= b; };
-    auto run = [&](int n, auto get, auto set) {
+// Rows of RGBA float pixels that belong to someone else (an Image, or a
+// host's image), read in place rather than copied.
+struct Rows {
+    const char* first = nullptr;
+    std::ptrdiff_t step = 0;  // bytes from one row to the next (may be negative)
+    const float* row(int y) const { return reinterpret_cast<const float*>(first + std::ptrdiff_t(y) * step); }
+};
+
+// The part of the frame the lights are looked for in. Only lights in a strip
+// along each flaring edge can flare (and what tells a light from a lit wall
+// is only what is close around it), so the middle of the frame, a rectangle,
+// is left out: at the default settings that is most of the picture.
+struct Ring {
+    int w = 0, h = 0;
+    int x0 = 0, x1 = 0, y0 = 0, y1 = 0;  // left out: columns x0..x1-1 of rows y0..y1-1 (rows top-down)
+    // The strips meet: nothing is left out.
+    bool whole() const { return x0 >= x1 || y0 >= y1; }
+    bool nothing() const { return x0 <= 0 && x1 >= w && y0 <= 0 && y1 >= h; }
+    // fn(xa, xb) for each run of pixels of row y that is in the ring.
+    template <class F>
+    void runs(int y, F&& fn) const {
+        if (whole() || y < y0 || y >= y1) {
+            fn(0, w);
+        } else {
+            if (x0 > 0) fn(0, x0);
+            if (x1 < w) fn(x1, w);
+        }
+    }
+};
+
+// The ring that reaches depth[] pixels in from the top, bottom, left and right.
+Ring ringOf(int w, int h, const long long depth[4]) {
+    Ring r;
+    r.w = w;
+    r.h = h;
+    r.y0 = int(std::min<long long>(depth[0], h));
+    r.y1 = h - int(std::min<long long>(depth[1], h));
+    r.x0 = int(std::min<long long>(depth[2], w));
+    r.x1 = w - int(std::min<long long>(depth[3], w));
+    return r;
+}
+
+// Running min (or max) over a (2r+1) window along one line of n values.
+// Monotonic deque, O(1) per value. dq (n + 1 long) and out (n) are scratch.
+template <bool kMax>
+void slideLine(float* a, int n, int r, int* dq, float* out) {
+    auto better = [](float x, float y) { return kMax ? x >= y : x <= y; };
+    int head = 0, tail = 0, next = 0;
+    for (int i = 0; i < n; ++i) {
+        const int hi = std::min(n - 1, i + r);
+        for (; next <= hi; ++next) {
+            while (tail > head && better(a[next], a[dq[tail - 1]])) --tail;
+            dq[tail++] = next;
+        }
+        while (dq[head] < i - r) ++head;
+        out[i] = a[dq[head]];
+    }
+    std::copy(out, out + n, a);
+}
+
+// Running min (or max) over a square (2r+1) window, along rows, then columns,
+// for the pixels of p (w x h) in the ring. Next to the part the ring leaves
+// out the windows are cut short there, so within r pixels of it the result
+// isn't the true one: callers allow for that.
+void slidingExtreme(float* p, const Ring& ring, int r, bool takeMax) {
+    struct Block { int xa, xb, ya, yb; };
+    const int w = ring.w, h = ring.h;
+    // The ring as rectangles of whole lines, cut into pieces to share out:
+    // lines along x in `across`, lines along y in `down`.
+    std::vector<Block> across, down;
+    auto add = [](std::vector<Block>& to, Block b, bool splitRows, int step) {
+        if (b.xa >= b.xb || b.ya >= b.yb) return;
+        for (int i = splitRows ? b.ya : b.xa, end = splitRows ? b.yb : b.xb; i < end; i += step) {
+            Block piece = b;
+            (splitRows ? piece.ya : piece.xa) = i;
+            (splitRows ? piece.yb : piece.xb) = std::min(i + step, end);
+            to.push_back(piece);
+        }
+    };
+    if (ring.whole()) {
+        add(across, {0, w, 0, h}, true, 16);
+        add(down, {0, w, 0, h}, false, 32);
+    } else {
+        add(across, {0, w, 0, ring.y0}, true, 16);
+        add(across, {0, w, ring.y1, h}, true, 16);
+        add(across, {0, ring.x0, ring.y0, ring.y1}, true, 16);
+        add(across, {ring.x1, w, ring.y0, ring.y1}, true, 16);
+        add(down, {0, ring.x0, 0, h}, false, 32);
+        add(down, {ring.x1, w, 0, h}, false, 32);
+        add(down, {ring.x0, ring.x1, 0, ring.y0}, false, 32);
+        add(down, {ring.x0, ring.x1, ring.y1, h}, false, 32);
+    }
+    auto slide = [&](float* a, int n, int* dq, float* out) {
+        if (takeMax) slideLine<true>(a, n, r, dq, out);
+        else slideLine<false>(a, n, r, dq, out);
+    };
+    parallelFor(int(across.size()), [&](int i) {
+        const Block b = across[size_t(i)];
+        const int n = b.xb - b.xa;
         std::vector<int> dq(size_t(n) + 1);
         std::vector<float> out(n);
-        int head = 0, tail = 0, next = 0;
-        for (int i = 0; i < n; ++i) {
-            const int hi = std::min(n - 1, i + r);
-            for (; next <= hi; ++next) {
-                while (tail > head && better(get(next), get(dq[tail - 1]))) --tail;
-                dq[tail++] = next;
-            }
-            while (dq[head] < i - r) ++head;
-            out[i] = get(dq[head]);
-        }
-        for (int i = 0; i < n; ++i) set(i, out[i]);
-    };
-    parallelFor(h, [&](int y) {
-        float* row = &p[size_t(y) * w];
-        run(w, [&](int i) { return row[i]; }, [&](int i, float v) { row[i] = v; });
+        for (int y = b.ya; y < b.yb; ++y) slide(p + size_t(y) * w + b.xa, n, dq.data(), out.data());
     });
-    parallelFor(w, [&](int x) {
-        run(h, [&](int i) { return p[size_t(i) * w + x]; }, [&](int i, float v) { p[size_t(i) * w + x] = v; });
+    // Going down a column in place touches a new cache line (and page) at every
+    // step, which is slow on a big frame. So a few columns at a time are
+    // gathered into lines of their own, filtered, and put back.
+    parallelFor(int(down.size()), [&](int i) {
+        const Block b = down[size_t(i)];
+        const int n = b.yb - b.ya, cols = b.xb - b.xa;
+        std::vector<int> dq(size_t(n) + 1);
+        std::vector<float> out(n), lines(size_t(cols) * n);
+        for (int y = 0; y < n; ++y) {
+            const float* row = p + size_t(b.ya + y) * w + b.xa;
+            for (int c = 0; c < cols; ++c) lines[size_t(c) * n + y] = row[c];
+        }
+        for (int c = 0; c < cols; ++c) slide(&lines[size_t(c) * n], n, dq.data(), out.data());
+        for (int y = 0; y < n; ++y) {
+            float* row = p + size_t(b.ya + y) * w + b.xa;
+            for (int c = 0; c < cols; ++c) row[c] = lines[size_t(c) * n + y];
+        }
     });
 }
 
-// Per-channel blur radii (for colour fringing).
-std::vector<float> blurChannels(const std::vector<float>& p, int n, const float r[3]) {
-    std::vector<float> out(p.size());
-    for (int c = 0; c < 3; ++c) {
-        const std::vector<float> b = blurProfile(p, n, r[c]);
-        for (int u = 0; u < n; ++u) out[size_t(u) * 3 + c] = b[size_t(u) * 3 + c];
-    }
-    return out;
-}
 
 inline uint32_t hash3(int32_t x, int32_t y, uint32_t seed) {
     uint32_t h = uint32_t(x) * 0x8da6b343u ^ uint32_t(y) * 0xd8163841u ^ seed * 0xcb1ab31fu;
@@ -153,6 +241,17 @@ std::vector<float> blur1(const std::vector<float>& p, int n, float radius) {
     return a;
 }
 
+// Per-channel blur radii (for colour fringing).
+std::vector<float> blurChannels(const std::vector<float>& p, int n, const float r[3]) {
+    std::vector<float> out(p.size()), one(n);
+    for (int c = 0; c < 3; ++c) {
+        for (int u = 0; u < n; ++u) one[size_t(u)] = p[size_t(u) * 3 + c];
+        const std::vector<float> b = blur1(one, n, r[c]);
+        for (int u = 0; u < n; ++u) out[size_t(u) * 3 + c] = b[size_t(u)];
+    }
+    return out;
+}
+
 // Running max over a (2r+1) window (simple, n is a frame side).
 void slidingMax1(std::vector<float>& a, int n, int r) {
     std::vector<float> o(a.size());
@@ -167,8 +266,58 @@ void slidingMax1(std::vector<float>& a, int n, int r) {
 struct FlareGeom {
     int e = 0, n = 0, span = 0, inward = 1, w = 0, h = 0;
     float edgePos = 0, unit = 1;
-    const std::vector<float>* glowMask = nullptr;  // anything glowing (lights and their bloom), 0..1
+    // Where the lights are read from: the picture as it came in, and, for
+    // each pixel (rows top-down), how much it counts as a source and whether
+    // it glows. Only the strip beside the edge is ever filled in.
+    Rows in;
+    int encoding = 0, upSign = 1;
+    const float* weight = nullptr;
+    const float* glowMask = nullptr;  // anything glowing (lights and their bloom), 0..1
 };
+
+// Which rows (columns, on the sides) beside its edge a flare reads its lights
+// from, as distances from the gate edge: + into the frame, - beyond it.
+struct Band {
+    float reachPx, startPx, rampPx;
+    int v0, v1;  // where the lights are summed
+    int vin;     // Wait for Exit looks for glow from v0 to here
+};
+
+Band bandOf(const Look& L, float unit) {
+    Band b;
+    b.reachPx = std::max(1.f, L.reach * unit);
+    b.startPx = L.flareStart * unit;          // + inside the frame, - beyond the edge
+    b.rampPx = std::max(1.f, L.onset * unit);  // how gradually it comes in once it starts
+    b.v0 = std::min(-int(std::ceil(b.reachPx * 1.5f)), int(std::floor(b.startPx - b.rampPx)) - 1);
+    b.v1 = std::max(0, int(std::ceil(b.startPx)) + 1);
+    b.vin = std::max(2, int(std::ceil(3.f * unit)));
+    return b;
+}
+
+// The row (or column) that is v from the gate edge.
+inline int bandRow(const FlareGeom& g, int v) { return int(std::floor(g.edgePos + float(v * g.inward))); }
+
+// How far in from the frame's own border, on the edge's side, the row that is
+// vIn from the gate edge lies (counting that row itself).
+long long bandDepth(const FlareGeom& g, int vIn) {
+    const long long q = bandRow(g, vIn);
+    return std::min<long long>(std::max<long long>(g.inward > 0 ? q + 1 : g.span - q, 0), g.span);
+}
+
+// True for ordinary numbers. A flare with no light adds exactly nothing as
+// long as its settings are ordinary; with wild ones (not a number, or a
+// negative Fan, which a host never sends) it can come out as not-a-number.
+bool ordinary(const Look& L, float time) {
+    const float f[] = {L.intensity, L.flareStart, L.reach, L.onset, L.waitExit, L.depth, L.spread, L.fan,
+                       L.edgeGlow, L.bladeAngle, L.bladeSoftness, L.streaks, L.streakDetail, L.shimmer,
+                       L.shimmerSpeed, L.core, L.fringe, L.tint[0], L.tint[1], L.tint[2], L.sourceColour,
+                       L.saturation, L.farTint[0], L.farTint[1], L.farTint[2], L.exitTint[0], L.exitTint[1],
+                       L.exitTint[2], L.pinch, L.lean, L.aim, L.evolve, L.hueDrift, L.falloff, L.veil,
+                       L.iridescence, L.rainbowBands, L.rainbowAlong, L.prismEdges, time};
+    for (float x : f)
+        if (!(std::fabs(x) <= 1e9f)) return false;
+    return L.fan >= 0.f;
+}
 
 const int K = 6;  // depth levels (the flare widens and softens with depth)
 
@@ -201,26 +350,99 @@ struct Flare {
         return n > 1 ? a[size_t(q0)] + (a[size_t(q0 + 1)] - a[size_t(q0)]) * t : a[0];
     }
 
-    void eval(int u, float v, float* add) const {
-        v = std::max(v, 0.f);
-        if (v > maxD) return;
-        const float fade = 1.f - smoothstep(0.6f * maxD, maxD, v);
-        float rgb[3] = {0, 0, 0};
-        const float glowK = std::exp(-v / glowFall) * L.edgeGlow;
-        for (int c = 0; c < 3; ++c) rgb[c] += glow[size_t(u) * 3 + c] * glowK;
+    // Everything about a point that depends only on how far into the frame it
+    // is (v), not on where along the edge. That is the same for a whole row of
+    // the picture (top and bottom flares) or a whole column (left and right),
+    // and most of the slow maths (the exponentials) is in it, so it is worked
+    // out once per row or column, in prepare(), instead of once per pixel.
+    struct Depth {
+        bool lit = false;  // false: too far in, the flare doesn't reach
+        int k0 = 0;
+        float v = 0, t = 0, glowK = 0, fall = 0, veilK = 0, far = 0, bladeHw = 1, bladeDim = 1;
+    };
+    std::vector<Depth> depth;
+    // Pinch: the same for each light's cone (one per light per row or column).
+    struct Cone {
+        bool lit = false;
+        float fall = 0, hw = 1, cross = 0, c0 = 0;
+    };
+    std::vector<Cone> cones;
+    bool dark = false;  // no light at this edge: adds nothing
+    // Hue Drift's turn for the exit amount most pixels have (everywhere but
+    // inside a pinch's cones), so its sine and cosine aren't redone per pixel.
+    float hueExit = 0, hueCos = 1, hueSin = 0;
+    static void hueTurn(float exitF, float drift, float& c, float& s) {
+        const float th = drift * (exitF - 0.5f) * 3.14159265f / 180.f;
+        c = std::cos(th);
+        s = std::sin(th);
+    }
 
-        // A hot, tight core at the edge plus a long subtle tail.
+    // vAt(i): how far into the frame row or column i is.
+    template <class F>
+    void prepare(int count, F&& vAt) {
+        depth.assign(size_t(count), Depth());
+        if (L.shape == kPinch) cones.assign(size_t(count) * srcs.size(), Cone());
         const float core = std::min(std::max(L.core, 0.f), 1.f);
-        // (A pinch's hot core is at its focus.)
-        const float vc = L.shape == kPinch ? std::fabs(v - pinchPx) : v;
-        // Falloff 0: exponential; 1: holds, then drops away (exp of (v/depth)^4).
-        const float vd = v / depthPx;
-        const float body = L.falloff > 0.f ? std::exp(-std::pow(vd, 1.f + 3.f * std::min(L.falloff, 1.f))) : std::exp(-vd);
-        const float fall = ((1.f - core) * body + core * 2.2f * std::exp(-vc / (0.2f * depthPx))) *
-                           L.intensity * fade * flicker;
-        const float fk = v / maxD * (K - 1);
-        const int k0 = std::min(int(fk), K - 2);
-        const float t = fk - k0;
+        const float fo = std::min(std::max(L.falloff, 0.f), 1.f);
+        hueExit = L.shape == kPinch ? meanExit : 0.f;
+        hueTurn(hueExit, L.hueDrift, hueCos, hueSin);
+        for (int i = 0; i < count; ++i) {
+            Depth& d = depth[size_t(i)];
+            const float v = std::max(vAt(i), 0.f);
+            if (v > maxD) continue;
+            d.lit = true;
+            d.v = v;
+            const float fade = 1.f - smoothstep(0.6f * maxD, maxD, v);
+            d.glowK = std::exp(-v / glowFall) * L.edgeGlow;
+            // A hot, tight core at the edge plus a long subtle tail.
+            // (A pinch's hot core is at its focus.)
+            const float vc = L.shape == kPinch ? std::fabs(v - pinchPx) : v;
+            // Falloff 0: exponential; 1: holds, then drops away (exp of (v/depth)^4).
+            const float vd = v / depthPx;
+            const float body = L.falloff > 0.f ? std::exp(-std::pow(vd, 1.f + 3.f * std::min(L.falloff, 1.f))) : std::exp(-vd);
+            d.fall = ((1.f - core) * body + core * 2.2f * std::exp(-vc / (0.2f * depthPx))) *
+                     L.intensity * fade * flicker;
+            const float fk = v / maxD * (K - 1);
+            d.k0 = std::min(int(fk), K - 2);
+            d.t = fk - d.k0;
+            if (L.shape == kBlade) {
+                d.bladeHw = bladeHw0 + L.fan * 0.5f * v;
+                d.bladeDim = std::sqrt(bladeHw0 / d.bladeHw);
+            }
+            if (!veil.empty()) d.veilK = L.veil * std::exp(-v / veilFall) * fade * flicker * L.intensity;
+            d.far = 1.f - std::exp(-v / farFall);
+            if (L.shape != kPinch) continue;
+            // This far in, each light's flare: its length and width over its
+            // life, and where its cone is.
+            const float amp = L.intensity * fade * flicker;
+            const float dv = v - pinchPx;
+            for (size_t k = 0; k < srcs.size(); ++k) {
+                const Src& sr = srcs[k];
+                Cone& cn = cones[size_t(i) * srcs.size() + k];
+                const float dPx = depthPx * sr.len;
+                const float vds = v / dPx;
+                const float bodys = fo > 0.f ? std::exp(-std::pow(vds, 1.f + 3.f * fo)) : std::exp(-vds);
+                cn.fall = ((1.f - core) * bodys + core * 2.2f * std::exp(-std::fabs(dv) / (0.2f * dPx))) * amp;
+                if (cn.fall < 1e-6f) continue;
+                cn.lit = true;
+                const float nh = neckHw * sr.wid;
+                const float slope = std::max(0.5f * L.fan * sr.wid, 0.01f);
+                const float z0 = nh / slope;  // how far either side of the focus it stays tight
+                cn.hw = std::sqrt(nh * nh + slope * slope * dv * dv);
+                cn.cross = dv / std::sqrt(dv * dv + z0 * z0);  // -1 before the focus, +1 after
+                cn.c0 = sr.cen - sr.lean * dv;
+            }
+        }
+    }
+
+    // The flare's light at u along the edge, in row or column `at` (see prepare()).
+    void eval(int u, int at, float* add) const {
+        const Depth& d = depth[size_t(at)];
+        if (!d.lit) return;
+        const float v = d.v, fall = d.fall, t = d.t;
+        const int k0 = d.k0;
+        float rgb[3] = {0, 0, 0};
+        for (int c = 0; c < 3; ++c) rgb[c] += glow[size_t(u) * 3 + c] * d.glowK;
 
         // Streaks radiate from the light: find where the light is (the
         // centroid of what feeds this point) and squeeze the texture toward it
@@ -252,7 +474,7 @@ struct Flare {
         }
 
         if (L.shape == kPinch) {
-            evalPinch(u, v, L.intensity * fade * flicker, rgb, rayCoord, streakVal, exitF);
+            evalPinch(u, v, at, rgb, rayCoord, streakVal, exitF);
         } else if (L.shape == kPlume || L.shape == kBeam) {
             const float* a = &levels[k0][size_t(u) * 3];
             const float* b = &levels[k0 + 1][size_t(u) * 3];
@@ -260,7 +482,7 @@ struct Flare {
         } else {
             // Blade: a box along the edge, widening with Fan and leaning with
             // Angle: uniform inside, crisp (Blade Softness) at the sides.
-            const float hw = bladeHw0 + L.fan * 0.5f * v;
+            const float hw = d.bladeHw;
             const float centre = u - v * bladeTan;
             auto cumAt = [&](float q, int c) {
                 q = std::min(std::max(q, 0.f), float(n));
@@ -270,7 +492,7 @@ struct Flare {
                 return a0 + (a1 - a0) * tq;
             };
             rayCoord = (u - v * bladeTan) / hw;
-            const float amp = fall * mod / (2.f * bladeHw0) * std::sqrt(bladeHw0 / hw);
+            const float amp = fall * mod / (2.f * bladeHw0) * d.bladeDim;
             for (int c = 0; c < 3; ++c) {
                 const float hwc = hw * chanScale[c];  // fringe: red's box a little wider
                 rgb[c] += (cumAt(centre + hwc + 0.5f, c) - cumAt(centre - hwc + 0.5f, c)) * amp / chanScale[c];
@@ -301,7 +523,7 @@ struct Flare {
         }
         // Veil: a wide, low haze (veiling glare), without the streaks.
         if (!veil.empty()) {
-            const float vk = L.veil * std::exp(-v / veilFall) * fade * flicker * L.intensity;
+            const float vk = d.veilK;
             const float* vv = &veil[size_t(u) * 3];
             const float vl = 0.2126f * vv[0] + 0.7152f * vv[1] + 0.0722f * vv[2];
             for (int c = 0; c < 3; ++c) col[c] += (vl + (vv[c] - vl) * L.sourceColour) * vk;
@@ -309,15 +531,16 @@ struct Flare {
         // Tint; Far Tint: the colour drifts as the flare goes into the frame; Exit
         // Tint: and as the light goes further out of frame (the flare discolours
         // as it dies).
-        const float m = 1.f - std::exp(-v / farFall);
+        const float m = d.far;
         const float xf = smoothstep(0.f, 1.f, exitF);
         float out[3];
         for (int c = 0; c < 3; ++c)
             out[c] = col[c] * L.tint[c] * (1.f + (L.farTint[c] - 1.f) * m) * (1.f + (L.exitTint[c] - 1.f) * xf);
         // Hue Drift: the colour turns over the flare's life (as its light goes out).
         if (L.hueDrift != 0.f) {
-            const float th = L.hueDrift * (exitF - 0.5f) * 3.14159265f / 180.f;
-            const float cA = std::cos(th), sA = std::sin(th), k = (1.f - cA) / 3.f, r3 = 0.57735027f * sA;
+            float cA = hueCos, sA = hueSin;
+            if (exitF != hueExit) hueTurn(exitF, L.hueDrift, cA, sA);
+            const float k = (1.f - cA) / 3.f, r3 = 0.57735027f * sA;
             const float e0 = out[0], e1 = out[1], e2 = out[2];
             out[0] = std::max(0.f, (cA + k) * e0 + (k - r3) * e1 + (k + r3) * e2);
             out[1] = std::max(0.f, (k + r3) * e0 + (cA + k) * e1 + (k - r3) * e2);
@@ -339,31 +562,21 @@ struct Flare {
     // it opens. The rays break up along their length, carry fine filaments
     // and have ragged edges, and blur together at the focus, where they all
     // cross.
-    void evalPinch(int u, float v, float amp, float* rgb, float& rayCoord, float& streakVal, float& exitF) const {
+    void evalPinch(int u, float v, int at, float* rgb, float& rayCoord, float& streakVal, float& exitF) const {
         if (srcs.empty()) return;
         float wsum = 0.f, rsum = 0.f, ssum = 0.f, xsum = 0.f;
-        const float dv = v - pinchPx;
         const float sh = std::min(std::max(L.shimmer, 0.f), 1.f);
         const float tSh = time * L.shimmerSpeed * 0.3f * sh;
         const float lobes = 3.f + 30.f * std::min(std::max(L.streakDetail, 0.f), 1.f);
         const float alongScale = std::max(1.f, 0.15f * depthPx);
-        const float core = std::min(std::max(L.core, 0.f), 1.f);
-        const float fo = std::min(std::max(L.falloff, 0.f), 1.f);
-        for (const Src& sr : srcs) {
-            // This light's flare: its length and width over its life.
-            const float dPx = depthPx * sr.len;
-            const float vd = v / dPx;
-            const float body = fo > 0.f ? std::exp(-std::pow(vd, 1.f + 3.f * fo)) : std::exp(-vd);
-            const float fall = ((1.f - core) * body + core * 2.2f * std::exp(-std::fabs(dv) / (0.2f * dPx))) * amp;
-            if (fall < 1e-6f) continue;
-            const float nh = neckHw * sr.wid;
-            const float slope = std::max(0.5f * L.fan * sr.wid, 0.01f);
-            const float z0 = nh / slope;  // how far either side of the focus it stays tight
-            const float hw = std::sqrt(nh * nh + slope * slope * dv * dv);
-            const float cross = dv / std::sqrt(dv * dv + z0 * z0);  // -1 before the focus, +1 after
-            const float c0 = sr.cen - sr.lean * dv;
-            const float rho = (float(u) - c0) / hw;
-            if (std::fabs(rho) > 2.2f) continue;
+        const Cone* cone = &cones[size_t(at) * srcs.size()];
+        for (size_t k = 0; k < srcs.size(); ++k) {
+            // This light's cone, this far in (see prepare()).
+            if (!cone[k].lit) continue;
+            const Src& sr = srcs[k];
+            const float fall = cone[k].fall, hw = cone[k].hw, cross = cone[k].cross;
+            const float rho = (float(u) - cone[k].c0) / hw;
+            if (!(std::fabs(rho) <= 2.2f)) continue;  // (also when rho is not a number)
             const float rr = rho * cross;  // which ray (rays swap sides through the focus)
             float tv = 0.5f;
             if (!rays.empty()) {
@@ -403,17 +616,15 @@ struct Flare {
     }
 };
 
-Flare buildFlare(const Look& L, float weight, const FlareGeom& g, const std::vector<float>& S, float time,
-                 unsigned seed) {
+Flare buildFlare(const Look& L, float weight, const FlareGeom& g, float time, unsigned seed) {
     Flare fl;
     fl.L = L;
     fl.weight = weight;
     fl.n = g.n;
     const int n = g.n;
     const float unit = g.unit;
-    const float reachPx = std::max(1.f, L.reach * unit);
-    const float startPx = L.flareStart * unit;          // + inside the frame, - beyond the edge
-    const float rampPx = std::max(1.f, L.onset * unit);  // how gradually it comes in once it starts
+    const Band band = bandOf(L, unit);
+    const float reachPx = band.reachPx, startPx = band.startPx, rampPx = band.rampPx;
     fl.depthPx = std::max(1.f, L.depth * unit);
     fl.spreadPx = std::max(0.f, L.spread * unit);
     fl.maxD = fl.depthPx * 5.f;  // exp(-5) < 1%, then faded to zero: never a visible end line
@@ -428,10 +639,9 @@ Flare buildFlare(const Look& L, float weight, const FlareGeom& g, const std::vec
 
     // The light along this edge: from Flare Start (ramping up) out to Reach beyond.
     std::vector<float> prof(size_t(n) * 3, 0.f), exitRaw(size_t(n), 0.f), edgePhase(size_t(n), 0.f);
-    const int v0 = std::min(-int(std::ceil(reachPx * 1.5f)), int(std::floor(startPx - rampPx)) - 1);
-    const int v1 = std::max(0, int(std::ceil(startPx)) + 1);
+    const int v0 = band.v0, v1 = band.v1;
     const bool horiz = g.e == kTop || g.e == kBottom;
-    const bool wait = L.waitExit > 0.f && g.glowMask;
+    const bool wait = L.waitExit > 0.f;
     // With Wait for Exit the build-up (Onset) is measured from when the light's
     // glow clears the edge, so each pixel just switches in at Flare Start.
     const float pixRamp = wait ? std::max(1.f, 0.5f * unit) : rampPx;
@@ -445,35 +655,53 @@ Flare buildFlare(const Look& L, float weight, const FlareGeom& g, const std::vec
     std::vector<float> clear;
     if (wait) {
         clear.assign(size_t(n), 1e9f);
-        const int vin = std::max(2, int(std::ceil(3.f * unit)));
-        parallelFor(n, [&](int u) {
+        const int vin = band.vin;
+        for (int u = 0; u < n; ++u) {
             for (int v = vin; v >= v0; --v) {
-                const int q = int(std::floor(g.edgePos + float(v * g.inward)));
+                const int q = bandRow(g, v);
                 if (q < 0 || q >= g.span) continue;
-                if ((*g.glowMask)[horiz ? size_t(q) * g.w + u : size_t(u) * g.w + q] > 0.5f) {
+                if (g.glowMask[horiz ? size_t(q) * g.w + u : size_t(u) * g.w + q] > 0.5f) {
                     clear[size_t(u)] = float(-v);
                     break;
                 }
             }
-        });
+        }
         // A light is one thing: the least clearance anywhere near it along the edge.
         for (float& c : clear) c = -c;
         slidingMax1(clear, n, std::max(2, int(3.f * unit)));
         for (float& c : clear) c = -c;
     }
 
-    parallelFor(n, [&](int u) {
+    // Most of the strip isn't a light at all (it counts for nothing), and
+    // then, for any ordinary pixel, what it adds below is exactly zero: those
+    // are skipped. (Not the odd ones, enormous or not a number: they are left
+    // to come out however they always did.)
+    const bool skipDark = std::isfinite(startPx);
+    for (int u = 0; u < n; ++u) {
         float acc[3] = {0, 0, 0}, accL = 0.f, accX = 0.f, accB = 0.f;
         for (int v = v0; v <= v1; ++v) {
-            const int q = int(std::floor(g.edgePos + float(v * g.inward)));
+            const int q = bandRow(g, v);
             if (q < 0 || q >= g.span) continue;
+            const int x = horiz ? u : q, yv = horiz ? q : u;
+            const float k = g.weight[size_t(yv) * g.w + x];
+            const float* p = g.in.row(g.upSign > 0 ? g.h - 1 - yv : yv) + size_t(x) * 4;
+            if (k == 0.f && skipDark && std::fabs(p[0]) <= 4.f && std::fabs(p[1]) <= 4.f && std::fabs(p[2]) <= 4.f)
+                continue;
             const float fv = float(v);
             const float onset = 1.f - smoothstep(startPx - pixRamp, startPx, fv);
             const float beyond = std::min(fv, 0.f) - std::min(startPx - pixRamp, 0.f);
             const float wgt = onset * std::exp(std::min(beyond, 0.f) / (0.5f * reachPx));
-            const size_t i = horiz ? (size_t(q) * g.w + u) * 3 : (size_t(u) * g.w + q) * 3;
-            for (int c = 0; c < 3; ++c) acc[c] += S[i + c] * wgt;
-            const float ls = (0.2126f * S[i] + 0.7152f * S[i + 1] + 0.0722f * S[i + 2]) * wgt;
+            // The pixel's light, linear. Clipped lights have lost most of their
+            // real brightness: give a source about 6x, tapering off for genuinely
+            // bright scene-linear lights that still have theirs.
+            float l[3];
+            for (int c = 0; c < 3; ++c) l[c] = encodings::decode(p[c], g.encoding);
+            const float lum = 0.2126f * l[0] + 0.7152f * l[1] + 0.0722f * l[2];
+            const float boost = 6.f / (1.f + std::max(lum, 0.f) / 16.f);
+            float S[3];
+            for (int c = 0; c < 3; ++c) S[c] = std::max(l[c], 0.f) * k * boost;
+            for (int c = 0; c < 3; ++c) acc[c] += S[c] * wgt;
+            const float ls = (0.2126f * S[0] + 0.7152f * S[1] + 0.0722f * S[2]) * wgt;
             accL += ls;
             accX += ls * std::max(startPx - fv, 0.f);  // how far past where it starts to flare
             accB += ls * (1.f - std::min(std::max((marginPx + fv) / tailPx, 0.f), 1.f));
@@ -481,7 +709,7 @@ Flare buildFlare(const Look& L, float weight, const FlareGeom& g, const std::vec
         for (int c = 0; c < 3; ++c) prof[size_t(u) * 3 + c] = acc[c] / (0.5f * reachPx);
         exitRaw[size_t(u)] = accL > 0.f ? std::min(accX / accL / (0.7f * reachPx), 1.f) : 0.f;
         edgePhase[size_t(u)] = accL > 0.f ? accB / accL : 0.f;
-    });
+    }
 
     if (wait) {
         // The flare builds up over Onset of travel once the glow has cleared the
@@ -493,6 +721,16 @@ Flare buildFlare(const Look& L, float weight, const FlareGeom& g, const std::vec
             const float keep = 1.f - we * (1.f - smoothstep(0.f, rampPx, c));
             for (int k = 0; k < 3; ++k) prof[size_t(u) * 3 + k] *= keep;
             exitRaw[size_t(u)] = std::max(std::min(std::max(c / lifePx, 0.f), 1.f), edgePhase[size_t(u)]);
+        }
+    }
+    // No light at this edge (most edges, most frames): the flare would add
+    // exactly nothing to any pixel, so it isn't built at all.
+    if (ordinary(L, time)) {
+        bool any = false;
+        for (float p : prof) any = any || p != 0.f;
+        if (!any) {
+            fl.dark = true;
+            return fl;
         }
     }
     const float fan = L.shape == kBeam ? 0.f : L.fan;  // a beam doesn't widen
@@ -556,6 +794,11 @@ Flare buildFlare(const Look& L, float weight, const FlareGeom& g, const std::vec
                 slx += lum[u] * exitRaw[size_t(u)];
             }
             if (sl <= 0.f) continue;
+            // A broken pixel (not a number, or infinite) in the light makes it
+            // a light with no position: there is nothing to aim a fan from.
+            if (!std::isfinite(sl) || !std::isfinite(slu) || !std::isfinite(slx) || !std::isfinite(sr.e[0]) ||
+                !std::isfinite(sr.e[1]) || !std::isfinite(sr.e[2]))
+                continue;
             sr.cen = slu / sl;
             sr.exit = slx / sl;
             // Aim: light from the lens reaches the edge travelling outward from the
@@ -676,94 +919,39 @@ float maskWeight(const Settings& s, int w, int h, int x, int y, float alpha) {
 }
 }  // namespace
 
-void render(const Image& in, const Settings& s, Image& out) {
-    const int w = in.w, h = in.h;
-    if (in.empty()) {
-        out = in;
-        return;
-    }
+void render(const float* inPx, std::ptrdiff_t inRowBytes, int w, int h, const Settings& s, float* outPx,
+            std::ptrdiff_t outRowBytes) {
+    if (w <= 0 || h <= 0) return;
+    const Rows in{reinterpret_cast<const char*>(inPx), inRowBytes};
+    const auto outRow = [&](int y) {
+        return reinterpret_cast<float*>(reinterpret_cast<char*>(outPx) + std::ptrdiff_t(y) * outRowBytes);
+    };
     const bool scene = encodings::isSceneReferred(s.encoding);
     const auto vis = [&](int row) { return s.upSign > 0 ? h - 1 - row : row; };  // row -> visual y (0 = top)
-
-    // Linear light, and the brightness (as encoded) of each pixel.
-    std::vector<float> L(size_t(w) * h * 3), S(size_t(w) * h * 3), V(size_t(w) * h);
-    parallelFor(h, [&](int y) {
-        const float* p = in.row(y);
-        const int yv = vis(y);
-        for (int x = 0; x < w; ++x) {
-            float l[3];
-            for (int c = 0; c < 3; ++c) l[c] = encodings::decode(p[x * 4 + c], s.encoding);
-            const float lum = 0.2126f * l[0] + 0.7152f * l[1] + 0.0722f * l[2];
-            const size_t i = (size_t(yv) * w + x) * 3;  // stored in visual order
-            for (int c = 0; c < 3; ++c) L[i + c] = l[c];
-            V[size_t(yv) * w + x] = encodings::encode(std::max(lum, 0.f), s.encoding);
-        }
-    });
-    // Isolate Lights: a morphological top-hat. Opening (min filter, then max
-    // filter, both wider than a light) removes every bright feature smaller
-    // than a light and keeps big ones, walls included, right up to their
-    // edges. What the opening removed is what counts as a light.
-    std::vector<float> opened;
-    if (s.isolate > 0.f) {
-        opened = V;
-        const int r = std::max(1, int(std::lround(s.lightSize * h / 200.f)));
-        slidingExtreme(opened, w, h, r, false);
-        slidingExtreme(opened, w, h, r, true);
-    }
-    std::vector<float> Wt(size_t(w) * h);  // how much each pixel counts as a source
-    parallelFor(h, [&](int yv) {
-        for (int x = 0; x < w; ++x) {
-            const size_t j = size_t(yv) * w + x;
-            float k = smoothstep(s.threshold - s.knee, s.threshold + s.knee, V[j]);
-            if (s.maskMode != 0) k *= maskWeight(s, w, h, x, yv, in.row(vis(yv))[x * 4 + 3]);
-            if (!opened.empty()) {
-                const float tophat = V[j] - opened[j];  // how much it stands out as a small light
-                k *= 1.f - s.isolate + s.isolate * smoothstep(0.03f, 0.15f, tophat);
-            }
-            Wt[j] = k;
-            // Clipped lights have lost most of their real brightness: give a
-            // source about 6x, tapering off for genuinely bright scene-linear
-            // lights that still have theirs.
-            const float lum = 0.2126f * L[j * 3] + 0.7152f * L[j * 3 + 1] + 0.0722f * L[j * 3 + 2];
-            const float boost = 6.f / (1.f + std::max(lum, 0.f) / 16.f);
-            for (int c = 0; c < 3; ++c) S[j * 3 + c] = std::max(L[j * 3 + c], 0.f) * k * boost;
-        }
-    });
-
-    // A light's glow: anything still fairly bright close to a light (its bloom
-    // and halo), for Wait for Exit.
-    std::vector<float> glowM(size_t(w) * h, 0.f);
-    {
-        bool need = false;
-        for (int k = 0; k < 2; ++k)
-            need = need || (s.pair[k].blend < 1.f && s.pair[k].a.waitExit > 0.f) ||
-                   (s.pair[k].blend > 0.f && s.pair[k].b.waitExit > 0.f);
-        if (need) {
-            std::vector<float> nearLight = Wt;
-            slidingExtreme(nearLight, w, h, std::max(2, int(std::lround(std::max(s.lightSize, 4.f) * 2.f * h / 100.f))), true);
-            parallelFor(h, [&](int yv) {
-                for (int x = 0; x < w; ++x) {
-                    const size_t j = size_t(yv) * w + x;
-                    glowM[j] = smoothstep(0.1f, 0.4f, nearLight[j]) *
-                               smoothstep(0.3f * s.threshold, 0.45f * s.threshold, V[j]);
-                }
-            });
-        }
-    }
 
     // The gate, in visual pixel coordinates.
     const float f = std::min(std::max(s.crop, 0.f), 60.f) / 100.f;
     const float gx0 = w * f / 2, gx1 = w - gx0, gy0 = h * f / 2, gy1 = h - gy0;
     const float unit = h / 100.f;  // percentages of frame height
 
-    // One flare per edge per Look (A and/or B of that edge's pair).
-    std::vector<Flare> flares[4];
+    // One flare per edge per Look (A and/or B of that edge's pair): which
+    // ones, and how far in from each side of the frame they read their lights
+    // (and, for Wait for Exit, look for glow).
+    struct Wanted {
+        Look L;
+        float weight;
+        unsigned seed;
+    };
+    std::vector<Wanted> wanted[4];
+    FlareGeom geom[4];
+    long long lightDepth[4] = {0, 0, 0, 0}, glowDepth[4] = {0, 0, 0, 0};
+    bool anyGlow = false;
     for (int e = 0; e < 4; ++e) {
         if (!s.edges[e]) continue;
         const EdgePair& pr = s.pair[e < 2 ? 0 : 1];
         const float b = std::min(std::max(pr.blend, 0.f), 1.f);
         const bool horiz = e == kTop || e == kBottom;
-        FlareGeom g;
+        FlareGeom& g = geom[e];
         g.e = e;
         g.n = horiz ? w : h;
         g.span = horiz ? h : w;
@@ -772,33 +960,154 @@ void render(const Image& in, const Settings& s, Image& out) {
         g.w = w;
         g.unit = unit;
         g.h = h;
-        g.glowMask = &glowM;
-        if (b < 1.f) flares[e].push_back(buildFlare(pr.a, 1.f - b, g, S, s.time, s.seed));
-        if (b > 0.f) flares[e].push_back(buildFlare(pr.b, b, g, S, s.time, s.seed + 7919u));
+        g.in = in;
+        g.encoding = s.encoding;
+        g.upSign = s.upSign;
+        if (b < 1.f) wanted[e].push_back({pr.a, 1.f - b, s.seed});
+        if (b > 0.f) wanted[e].push_back({pr.b, b, s.seed + 7919u});
+        for (const Wanted& wd : wanted[e]) {
+            const Band band = bandOf(wd.L, unit);
+            lightDepth[e] = std::max(lightDepth[e], bandDepth(g, band.v1));
+            if (wd.L.waitExit > 0.f) {
+                glowDepth[e] = std::max(glowDepth[e], bandDepth(g, band.vin));
+                anyGlow = true;
+            }
+        }
     }
+
+    // Each step below needs what the one before it worked out a little
+    // further in (by the size of its window), so the strips are sized
+    // backwards from what the flares read: the glow, then how much each pixel
+    // counts as a source, then its brightness.
+    const bool isolate = s.isolate > 0.f;
+    const int lightR = isolate ? std::max(1, int(std::lround(s.lightSize * h / 200.f))) : 0;
+    const int glowR =
+        anyGlow ? std::max(2, int(std::lround(std::max(s.lightSize, 4.f) * 2.f * h / 100.f))) : 0;
+    long long nearDepth[4], weightDepth[4], brightDepth[4];
+    for (int e = 0; e < 4; ++e) {
+        nearDepth[e] = glowDepth[e] > 0 ? glowDepth[e] + glowR : 0;
+        weightDepth[e] = std::max(lightDepth[e], nearDepth[e]);
+        if (s.showGate) weightDepth[e] = std::max(w, h);  // the sources are shown everywhere
+        brightDepth[e] = weightDepth[e] > 0 ? weightDepth[e] + 2LL * lightR : 0;
+    }
+    const Ring glowRing = ringOf(w, h, glowDepth), nearRing = ringOf(w, h, nearDepth);
+    const Ring weightRing = ringOf(w, h, weightDepth), brightRing = ringOf(w, h, brightDepth);
+
+    // Per pixel, rows top-down, filled in only in the strips: how much it
+    // counts as a source, and (for Wait for Exit) whether it glows.
+    const size_t pixels = size_t(w) * h;
+    std::unique_ptr<float[]> Wt, glowM;
+    if (!brightRing.nothing()) {
+        // The brightness (as encoded) of each pixel.
+        std::unique_ptr<float[]> V(new float[pixels]);
+        Wt.reset(new float[pixels]);
+        parallelFor(h, [&](int yv) {
+            const float* p = in.row(vis(yv));
+            brightRing.runs(yv, [&](int xa, int xb) {
+                for (int x = xa; x < xb; ++x) {
+                    float l[3];
+                    for (int c = 0; c < 3; ++c) l[c] = encodings::decode(p[x * 4 + c], s.encoding);
+                    const float lum = 0.2126f * l[0] + 0.7152f * l[1] + 0.0722f * l[2];
+                    const size_t j = size_t(yv) * w + x;
+                    V[j] = encodings::encode(std::max(lum, 0.f), s.encoding);
+                    if (isolate) Wt[j] = V[j];
+                }
+            });
+        });
+        // Isolate Lights: a morphological top-hat. Opening (min filter, then max
+        // filter, both wider than a light) removes every bright feature smaller
+        // than a light and keeps big ones, walls included, right up to their
+        // edges. What the opening removed is what counts as a light. (The
+        // opened picture is in Wt until the weights replace it, just below.)
+        if (isolate) {
+            slidingExtreme(Wt.get(), brightRing, lightR, false);
+            slidingExtreme(Wt.get(), brightRing, lightR, true);
+        }
+        parallelFor(h, [&](int yv) {
+            const float* p = in.row(vis(yv));
+            weightRing.runs(yv, [&](int xa, int xb) {
+                for (int x = xa; x < xb; ++x) {
+                    const size_t j = size_t(yv) * w + x;
+                    float k = smoothstep(s.threshold - s.knee, s.threshold + s.knee, V[j]);
+                    if (s.maskMode != 0) k *= maskWeight(s, w, h, x, yv, p[x * 4 + 3]);
+                    if (isolate) {
+                        const float tophat = V[j] - Wt[j];  // how much it stands out as a small light
+                        k *= 1.f - s.isolate + s.isolate * smoothstep(0.03f, 0.15f, tophat);
+                    }
+                    Wt[j] = k;
+                }
+            });
+        });
+        // A light's glow: anything still fairly bright close to a light (its bloom
+        // and halo), for Wait for Exit.
+        if (anyGlow) {
+            glowM.reset(new float[pixels]);
+            parallelFor(h, [&](int yv) {
+                nearRing.runs(yv, [&](int xa, int xb) {
+                    std::copy(&Wt[size_t(yv) * w + xa], &Wt[size_t(yv) * w + xb], &glowM[size_t(yv) * w + xa]);
+                });
+            });
+            slidingExtreme(glowM.get(), nearRing, glowR, true);
+            parallelFor(h, [&](int yv) {
+                glowRing.runs(yv, [&](int xa, int xb) {
+                    for (int x = xa; x < xb; ++x) {
+                        const size_t j = size_t(yv) * w + x;
+                        glowM[j] = smoothstep(0.1f, 0.4f, glowM[j]) *
+                                   smoothstep(0.3f * s.threshold, 0.45f * s.threshold, V[j]);
+                    }
+                });
+            });
+        }
+    }
+
+    // The flares, built side by side (each is a small job). Each also works
+    // out, once, what is the same along a whole row (top and bottom) or column
+    // (left and right) of the picture. The ones with no light are dropped.
+    struct Job {
+        int e;
+        const Wanted* wd;
+        Flare fl;
+    };
+    std::vector<Job> jobs;
+    for (int e = 0; e < 4; ++e) {
+        geom[e].weight = Wt.get();
+        geom[e].glowMask = glowM.get();
+        for (const Wanted& wd : wanted[e]) jobs.push_back({e, &wd, Flare()});
+    }
+    parallelFor(int(jobs.size()), [&](int j) {
+        Job& job = jobs[size_t(j)];
+        const int e = job.e;
+        job.fl = buildFlare(job.wd->L, job.wd->weight, geom[e], s.time, job.wd->seed);
+        if (job.fl.dark) return;
+        // (the gate's edges fall between pixels: the first row or column
+        // inside the bottom / right edge would otherwise come out negative)
+        job.fl.prepare(e == kTop || e == kBottom ? h : w, [&](int i) {
+            return std::max(0.f, e == kTop ? i - gy0 : e == kBottom ? gy1 - 1 - i : e == kLeft ? i - gx0 : gx1 - 1 - i);
+        });
+    });
+    std::vector<Flare> flares[4];
+    for (Job& job : jobs)
+        if (!job.fl.dark) flares[job.e].push_back(std::move(job.fl));
+    glowM.reset();
+    if (!s.showGate) Wt.reset();
 
     // Composite in linear light. Film: scene-referred footage tops out around
     // 6 stops over mid grey, like FilmFlash's negative.
     const float filmW = 0.18f * 64.f;
-    out = Image(w, h);
-    Image full(w, h);
-    parallelFor(h, [&](int y) {
+    // Row y of the picture with its flares, before the crop: pixels xa to
+    // xb - 1, written at d[x * 4].
+    const auto flaredRow = [&](int y, int xa, int xb, float* d) {
         const int yv = vis(y);
-        float* d = full.row(y);
         const float* src = in.row(y);
-        for (int x = 0; x < w; ++x) {
-            const size_t i = (size_t(yv) * w + x) * 3;
+        for (int x = xa; x < xb; ++x) {
             const bool inside = x >= gx0 && x < gx1 && yv >= gy0 && yv < gy1;
             float add[3] = {0, 0, 0};
             if (inside) {
                 for (int e = 0; e < 4; ++e) {
                     if (flares[e].empty()) continue;
-                    // (the gate's edges fall between pixels: the first row or column
-                    // inside the bottom / right edge would otherwise come out negative)
-                    const float v = std::max(
-                        0.f, e == kTop ? yv - gy0 : e == kBottom ? gy1 - 1 - yv : e == kLeft ? x - gx0 : gx1 - 1 - x);
-                    const int u = (e == kTop || e == kBottom) ? x : yv;
-                    for (const Flare& fl : flares[e]) fl.eval(u, v, add);
+                    const bool horiz = e == kTop || e == kBottom;
+                    const int u = horiz ? x : yv, at = horiz ? yv : x;
+                    for (const Flare& fl : flares[e]) fl.eval(u, at, add);
                 }
                 if (s.composite == kFilm) {
                     // On film, a brighter flare is a whiter one: as the exposure climbs,
@@ -813,7 +1122,7 @@ void render(const Image& in, const Settings& s, Image& out) {
                 }
             }
             for (int c = 0; c < 3; ++c) {
-                float l = L[i + c];
+                float l = encodings::decode(src[x * 4 + c], s.encoding);
                 const float a = add[c] > 0.f && std::isfinite(add[c]) ? add[c] : 0.f;
                 if (s.composite == kFilm) {
                     // The flare is extra exposure on the negative: added in odds
@@ -853,33 +1162,66 @@ void render(const Image& in, const Settings& s, Image& out) {
             }
             d[x * 4 + 3] = src[x * 4 + 3];
         }
-    });
+    };
 
     if (!s.cropOutput || s.showGate || f <= 0.f) {
-        out = std::move(full);
+        parallelFor(h, [&](int y) { flaredRow(y, 0, w, outRow(y)); });
         return;
     }
-    // Scale the gate up to fill the frame (bilinear).
+    // Scale the gate up to fill the frame (bilinear). Each output row is a
+    // mix of two flared rows, and going down the picture the next one reuses
+    // one of them, so only two rows are ever held, not a second whole frame:
+    // each band of output rows works its own way down.
     const float sx = (gx1 - gx0) / w, sy = (gy1 - gy0) / h;
-    parallelFor(h, [&](int y) {
-        float* d = out.row(y);
-        const float fy = std::min(std::max(gy0 + (y + 0.5f) * sy - 0.5f, 0.f), float(h - 1));
-        const int y0 = int(fy), y1 = std::min(y0 + 1, h - 1);
-        const float ty = fy - y0;
-        for (int x = 0; x < w; ++x) {
-            const float fx = std::min(std::max(gx0 + (x + 0.5f) * sx - 0.5f, 0.f), float(w - 1));
-            const int x0 = int(fx), x1 = std::min(x0 + 1, w - 1);
-            const float tx = fx - x0;
-            const float* a = full.row(y0) + x0 * 4;
-            const float* b = full.row(y0) + x1 * 4;
-            const float* c = full.row(y1) + x0 * 4;
-            const float* e = full.row(y1) + x1 * 4;
-            for (int k = 0; k < 4; ++k) {
-                float top = a[k] + (b[k] - a[k]) * tx, bot = c[k] + (e[k] - c[k]) * tx;
-                d[x * 4 + k] = top + (bot - top) * ty;
+    const auto sourceX = [&](int x) { return std::min(std::max(gx0 + (x + 0.5f) * sx - 0.5f, 0.f), float(w - 1)); };
+    // The columns the crop reads: the rest of each flared row is never made.
+    const int xFirst = int(sourceX(0)), xEnd = std::min(int(sourceX(w - 1)) + 1, w - 1) + 1;
+    const int bandRows = 32;
+    parallelFor((h + bandRows - 1) / bandRows, [&](int band) {
+        std::vector<float> two(size_t(w) * 8);
+        float* held[2] = {two.data(), two.data() + size_t(w) * 4};
+        int heldRow[2] = {-1, -1};
+        // Flared row `row`; `other` is the row that must stay held with it.
+        const auto flared = [&](int row, int other) -> const float* {
+            if (heldRow[0] == row) return held[0];
+            if (heldRow[1] == row) return held[1];
+            const int slot = heldRow[0] == other ? 1 : 0;
+            flaredRow(row, xFirst, xEnd, held[slot]);
+            heldRow[slot] = row;
+            return held[slot];
+        };
+        for (int y = band * bandRows, end = std::min(h, y + bandRows); y < end; ++y) {
+            float* d = outRow(y);
+            const float fy = std::min(std::max(gy0 + (y + 0.5f) * sy - 0.5f, 0.f), float(h - 1));
+            const int y0 = int(fy), y1 = std::min(y0 + 1, h - 1);
+            const float ty = fy - y0;
+            const float* r0 = flared(y0, y1);
+            const float* r1 = flared(y1, y0);
+            for (int x = 0; x < w; ++x) {
+                const float fx = sourceX(x);
+                const int x0 = int(fx), x1 = std::min(x0 + 1, w - 1);
+                const float tx = fx - x0;
+                const float* a = r0 + x0 * 4;
+                const float* b = r0 + x1 * 4;
+                const float* c = r1 + x0 * 4;
+                const float* e = r1 + x1 * 4;
+                for (int k = 0; k < 4; ++k) {
+                    float top = a[k] + (b[k] - a[k]) * tx, bot = c[k] + (e[k] - c[k]) * tx;
+                    d[x * 4 + k] = top + (bot - top) * ty;
+                }
             }
         }
     });
+}
+
+void render(const Image& in, const Settings& s, Image& out) {
+    if (in.empty()) {
+        out = in;
+        return;
+    }
+    const std::ptrdiff_t rowBytes = std::ptrdiff_t(in.w) * 4 * sizeof(float);
+    if (out.w != in.w || out.h != in.h || out.px.size() != in.px.size()) out = Image(in.w, in.h);
+    render(in.px.data(), rowBytes, in.w, in.h, s, out.px.data(), rowBytes);
 }
 
 const char* lookName(int preset) {
