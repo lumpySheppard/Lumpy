@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(EriksTV VERSION 1.4.0 LANGUAGES CXX)
+project(EriksTV VERSION 1.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +52,8 @@ endif()
 # --- Tools and tests ------------------------------------------------------
 add_executable(mosh_cli tools/mosh_cli.cpp)
 target_link_libraries(mosh_cli PRIVATE mosh_engine)
+add_executable(motion_check tools/motion_check.cpp)
+target_link_libraries(motion_check PRIVATE mosh_engine)
 
 if(NOT WIN32)
   add_executable(minihost ${CMAKE_CURRENT_SOURCE_DIR}/../ofx-testhost/minihost.cpp)
@@ -59,6 +61,8 @@ if(NOT WIN32)
   target_link_libraries(minihost PRIVATE ${CMAKE_DL_LIBS})
   enable_testing()
   # Synthetic two-shot clip, cut at frame 24, through both modes.
+  # Codec motion: quarter-pixel, and flat areas go with their neighbours.
+  add_test(NAME codec_motion_is_subpixel_and_coherent COMMAND motion_check)
   add_test(NAME minihost_drag
            COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/drag.rgb
                    --start-here 24 --set residual=0.5)
@@ -149,6 +153,10 @@ if(NOT WIN32)
                    --start-here 24 --set residual=0.6 --set blockVariety=0.8 --set blockSize=3
                    --set tRepeat=0.1 --set tJumpBack=0.1 --set gScatter=0.2 --instances 3)
   set_tests_properties(minihost_tiny_budget_still_exact PROPERTIES ENVIRONMENT "ERIKSTV_CACHE_MB=1")
+  # The old motion is still there (Motion = Raw Blocks).
+  add_test(NAME minihost_raw_blocks
+           COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/raw.rgb
+                   --start-here 24 --set motionStyle=1 --set blockVariety=0.5 --set residual=0.3)
   add_test(NAME minihost_rhythm_smooth
            COMMAND minihost $<TARGET_FILE:EriksTV> synthetic 192 108 ${CMAKE_BINARY_DIR}/rhythm.rgb
                    --start-here 24 --set blockSize=4 --set smoothVectors=1 --set blockVariety=0.4

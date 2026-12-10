@@ -23,7 +23,7 @@ static void usage() {
                  "usage: mosh_cli W H [options] < in.rgb > out.rgb\n"
                  "  --start N --length N --cycle N --mode drag|bloom --seed N\n"
                  "  motion: --block 4..64 --variety F --range PX --scale F --residual F\n"
-                 "          --heal F --smooth\n"
+                 "          --heal F --smooth --raw (whole-pixel, unco-ordinated blocks: the old motion)\n"
                  "  time:   --repeat F --freeze F --jump-back F --jump-fwd F --reverse F\n"
                  "          --event-len N --jump-dist N --every N\n"
                  "  blocks: --stuck F --scatter F --streak F --flatten F --hold N\n"
@@ -60,6 +60,7 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--smooth") { ss.smooth = true; continue; }
+        if (a == "--raw") { ms.codec = false; continue; }
         if (i + 1 >= argc) usage();
         if (a == "--mode") { bloom = std::string(argv[++i]) == "bloom"; continue; }
         if (f.count(a)) { *f[a] = float(std::atof(argv[++i])); continue; }

@@ -53,7 +53,7 @@ Mix are left alone.
 | --- | --- |
 | Classic Drag | The plain mosh: resets all glitches to off |
 | Film Melt | Small mixed blocks, drips and drifting colour blotches; the painterly melt |
-| Game Tear | Big mixed blocks, flat colour tiles, vertical bars, saturated colour |
+| Game Tear | Raw Blocks motion, big mixed blocks, flat colour tiles, vertical bars, saturated colour |
 | Stutter & Jump | Motion repeats, freezes, jumps back and forward, reverses |
 | Colour Riot | Hue and saturation build up, colour slides off shapes, colour errors |
 | Liquid Smear | Smooth, over-driven smear with colour sliding |
@@ -76,11 +76,12 @@ Mix are left alone.
 
 | Control | What it does |
 | --- | --- |
+| Motion | **Codec (flowing)**: motion is found the way a video encoder finds it, to a quarter of a pixel, and blocks that can't tell where they went (a wall, the sky) go with their neighbours. The held picture moves as one piece and flows like paint as the new shot pushes it around. **Raw Blocks (crunchy)**: whole-pixel motion, every block for itself, so the picture tears into blocks. This was the only motion before 1.5 |
 | Block Size | Base macroblock size: 4, 8, 16, 32 or 64 px |
 | Block Variety | 0 = all blocks the same size. Higher values mix 4–64 px blocks like a real encoder: small on detail, big on flat areas, plus some randomness |
 | Search Range | How far to look for motion (px). Raise it for fast motion; it costs render time |
 | Motion Scale | Over-drive (>1) or slow (<1) the smear |
-| Residual Bleed | 0 = pure smear of the old picture; 1 = what a real decoder does (lots of new-shot ghosting) |
+| Residual Bleed | How much the new shot breaks through. 0 = the old picture is only pushed around by the new shot's motion; 1 = what a real decoder does: the new shot's changes pile up in the old picture until it takes over |
 | Heal | Per-frame blend back toward the real picture, so the mosh resolves gradually |
 | Smooth Vectors | Liquid smear instead of macroblock tearing |
 
@@ -131,7 +132,8 @@ resolution, so the glitch pattern differs from the full-resolution render.
 - Playing forward is cheap: the plugin caches its last results, so each new
   frame costs one more step, about 50 ms at 1080p on top of the normal
   render (measured on a 4-core Linux machine). Block Variety and the colour
-  controls add a little more.
+  controls add a little more, and Codec motion costs about half as much
+  again as Raw Blocks.
 - Jumping into the middle of a long mosh cold has to replay it from the
   start. Use Render Cache or render-in-place once you're happy with it.
 - Proxy and reduced-resolution playback work: block size and search range
@@ -217,6 +219,9 @@ ctest --test-dir build --output-on-failure
   host. CTest uses it to load the built plugin, render synthetic two-shot footage in both modes, with every glitch on and
   with a Look applied, and check that out-of-order rendering (scrubbing)
   matches playing straight through.
+- `tools/motion_check`: checks that Codec motion follows a 2.5-pixel slide
+  to within a quarter pixel everywhere, a flat patch included, with and
+  without Block Variety (and that Raw Blocks doesn't).
 - `tools/mosh_cli`: runs the engine on raw video piped through ffmpeg, for
   previewing settings outside Resolve:
 

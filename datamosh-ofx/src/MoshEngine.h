@@ -51,6 +51,7 @@ struct MotionField {
     int w = 0, h = 0;      // image size the field was built for
     std::vector<float> dx, dy;
     std::vector<Block> blocks;  // the partition (leaf blocks)
+    bool sharp = false;         // fractional vectors: move the picture with a sharp filter
     bool empty() const { return cw == 0 || ch == 0; }
 };
 
@@ -59,6 +60,11 @@ struct MotionSettings {
     int range = 24;        // max search distance in pixels
     float variety = 0.f;   // 0 = fixed grid; 1 = wildly mixed 4-64 px blocks
     uint32_t seed = 0;
+    // true: motion the way an encoder finds it: quarter-pixel vectors, and
+    // blocks that can't tell (flat areas) follow their neighbours, so the
+    // picture flows. false: whole-pixel vectors, each block on its own, still
+    // areas pinned: crunchier, tears into blocks.
+    bool codec = true;
 };
 
 struct GlitchSettings {

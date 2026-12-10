@@ -52,7 +52,7 @@ namespace {
 // projects that already use it keep finding it.
 const char* const kPluginId = "com.lumpy.DataMosh";
 const char* const kGrouping = "Lumpy";
-const int kVersionMajor = 1, kVersionMinor = 4;
+const int kVersionMajor = 1, kVersionMinor = 5;
 
 const char* const kParamSetStart = "setStartHere";
 const char* const kParamLook = "look";
@@ -66,7 +66,7 @@ const int kBlockSizes[] = {8, 16, 32, 4, 64};
 
 enum P {
     P_MODE, P_START, P_LENGTH, P_CYCLE, P_SEED,
-    P_BLOCK, P_VARIETY, P_RANGE, P_SCALE, P_RESIDUAL, P_HEAL, P_SMOOTH,
+    P_MOTION, P_BLOCK, P_VARIETY, P_RANGE, P_SCALE, P_RESIDUAL, P_HEAL, P_SMOOTH,
     P_REPEAT, P_FREEZE, P_JBACK, P_JFWD, P_REVERSE, P_EVLEN, P_JDIST, P_EVERY,
     P_STUCK, P_SCATTER, P_STREAK, P_FLATTEN, P_HOLD,
     P_CDRIFT, P_BLEED, P_SAT, P_HUE, P_CERR, P_CERRSTR,
@@ -125,6 +125,12 @@ const std::vector<PDef>& paramDefs() {
          1000000, 0, 100, false, {}},
 
         // Motion
+        {P_MOTION, "motionStyle", kChoice, "grpMotion", "Motion",
+         "Codec: motion found the way a video encoder finds it, to a quarter of a pixel, with blocks in "
+         "flat areas following their neighbours. The held picture flows like paint as the new shot pushes "
+         "it around. Raw Blocks: whole-pixel motion, every block for itself. The picture tears into "
+         "crunchy blocks.",
+         0, 0, 1, 0, 1, false, {"Codec (flowing)", "Raw Blocks (crunchy)"}},
         {P_BLOCK, "blockSize", kChoice, "grpMotion", "Block Size",
          "Base macroblock size. Smaller blocks follow motion closely; bigger blocks are "
          "chunkier and glitchier.",
@@ -141,9 +147,10 @@ const std::vector<PDef>& paramDefs() {
          "Multiplies every motion vector. Above 1 smears faster than the real motion.", 1, 0, 4,
          0, 4, false, {}},
         {P_RESIDUAL, "residual", kDbl, "grpMotion", "Residual Bleed",
-         "How much of the new shot's detail leaks through. 0 = pure smear of the old picture, "
-         "1 = what a real decoder would do.",
-         0.3, 0, 1, 0, 1, false, {}},
+         "How much the new shot breaks through. 0 = the old picture is only pushed around by the new "
+         "shot's motion. 1 = what a real decoder would do: the new shot's changes pile up in the old "
+         "picture until it takes over.",
+         0.6, 0, 1, 0, 1, false, {}},
         {P_HEAL, "heal", kDbl, "grpMotion", "Heal",
          "Per-frame blend back toward the real picture, so the mosh slowly resolves.", 0, 0, 1,
          0, 1, false, {}},
@@ -234,7 +241,7 @@ const std::vector<Look>& looks() {
          {{P_BLOCK, 0}, {P_VARIETY, 0.6}, {P_RESIDUAL, 0.6}, {P_STREAK, 0.06}, {P_HOLD, 8},
           {P_CERR, 0.4}, {P_BLEED, 0.4}, {P_CDRIFT, 0.2}}},
         {"Game Tear",
-         {{P_BLOCK, 2}, {P_VARIETY, 0.9}, {P_RESIDUAL, 0.4}, {P_FLATTEN, 0.1}, {P_STREAK, 0.08},
+         {{P_MOTION, 1}, {P_BLOCK, 2}, {P_VARIETY, 0.9}, {P_RESIDUAL, 0.4}, {P_FLATTEN, 0.1}, {P_STREAK, 0.08},
           {P_SCATTER, 0.03}, {P_HOLD, 10}, {P_SAT, 0.4}, {P_BLEED, 0.8}}},
         {"Stutter & Jump",
          {{P_RESIDUAL, 0.5}, {P_REPEAT, 0.15}, {P_FREEZE, 0.1}, {P_JBACK, 0.1}, {P_JFWD, 0.08},
@@ -749,7 +756,7 @@ void rememberFrame(Instance* in, const Params& p, int t, Frame&& real) {
 
 const mosh::MotionField& motionFor(Instance* in, const Frame& cur, const Frame& prev,
                                    const mosh::MotionSettings& ms) {
-    uint64_t key = hashMix(hashMix(hashMix(hashMix(1, cur.fp), prev.fp), ms.block), ms.range);
+    uint64_t key = hashMix(hashMix(hashMix(hashMix(ms.codec ? 3 : 1, cur.fp), prev.fp), ms.block), ms.range);
     key = hashDouble(hashMix(key, ms.seed), ms.variety);
     for (auto it = in->motion.begin(); it != in->motion.end(); ++it) {
         if (it->first == key) {
@@ -850,6 +857,7 @@ bool buildMosh(OfxImageEffectHandle effect, Instance* in, const Params& p, int t
     ms.block = std::max(4, int(std::lround(blockPixels(p) * renderScale)));
     ms.range = std::max(2, int(std::lround(p.i(P_RANGE) * renderScale)));
     ms.variety = p.f(P_VARIETY);
+    ms.codec = p.i(P_MOTION) == 0;
     ms.seed = uint32_t(p.i(P_SEED));
     mosh::StepSettings ss;
     ss.motionScale = p.f(P_SCALE);
