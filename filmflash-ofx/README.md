@@ -173,40 +173,57 @@ extra speed and no extra blur.
 
 **Hand Crank** (effect only)
 
-A camera turned by hand never runs evenly. The handle surges once a turn
-with the push and pull of the arm, and drifts as the hand tires or
-hurries. Each frame shows what that does:
+A camera turned by hand never runs evenly: its speed swings between a
+slowest and a fastest. Each frame shows what that does:
 
-- **Crank slow**: the shutter is open longer. The frame is brighter (half
-  speed = one stop over) and more blurred, and because fewer frames were
-  taken, the action in it runs fast.
-- **Crank fast**: darker, crisper, and the action runs slow.
+- **Slow**: the shutter is open longer. The frame is brighter (half speed
+  = one stop over) and more blurred, and because fewer frames were taken,
+  the action in it runs fast.
+- **Fast**: darker, crisper, and the action runs slow.
 
 For the crank on its own, set **Timing** to **Off**. It also works on top
 of a run-out or run-up.
 
 | Control | What it does |
 | --- | --- |
-| Hand Crank | How far the speed swings from normal. 0 = off (a motor), 0.2 = a steady hand, 0.5 = a wild one. The camera never drops below a fifth of normal speed |
-| Randomness | 0 = the same surge every turn, like clockwork. 1 = no rhythm, the speed just drifts. In between, a rhythm that wanders |
-| Turn Length (frames) | Frames per turn of the handle: the length of the regular surge. Real cameras took 8 frames a turn |
-| Wander (frames) | How slowly the random part drifts. Short = nervous, long = lazy swells |
-| Exposure Change | How much the brightness follows the crank. 1 = as a real camera, 0 = none |
-| Speed Change | How much the action speeds up and slows with the crank. 1 = as a real camera, 0 = timing left alone |
+| Hand Crank | On / off |
+| Slowest (fps) | The camera's speed at the bottom of a swing. At Normal Speed 24: 12 fps is one stop brighter and twice as fast, 6 fps is two stops and four times |
+| Fastest (fps) | The camera's speed at the top of a swing. Above Normal Speed the picture is darker and the action slower |
+| Normal Speed (fps) | The speed at which nothing changes: your footage's frame rate. Slowest and Fastest are measured against it |
+| Cycle Length (frames) | How long one swing from slow to fast and back takes. Short = a quick flutter; long = each slow-down and speed-up lasts |
+| Randomness | 0 = every swing the same, and every one goes all the way to Slowest and Fastest. 1 = no two alike: some short, some long, some shallow, some deep |
+| Exposure Change | How much the brightness follows the camera's speed. 1 = as a real camera, 0 = none |
+| Speed Change | How much the action speeds up and slows with the camera. 1 = as a real camera, 0 = timing left alone (quicker to play back) |
+| Reset Hand Crank | Puts every control in this group back to where it started |
 | Seed | (top of the panel) changes the pattern |
 
 The blur is the same continuous motion blur the flash uses, and follows
 **Motion Blur**, **Shutter Angle** and **Max Blur** under Camera Speed.
 
-The clip keeps its length: the crank runs ahead and falls behind, but
-averages normal speed, so it only ever reads a few frames either side of
-the current one (under 2 at the default settings, up to about 5 at the
-strongest with the default Wander; longer Wander reads further). At the
-very start or end of a clip with no handles, it uses the frames there are.
+Things worth knowing:
 
-Frames taken between two source frames are made by following the motion
-from one to the other, the same way the blur is. That costs about as much
-as one frame of blur on every frame of the clip.
+- **The clip keeps its length.** The action runs fast and slow against the
+  camera's *average* speed, so it never drifts off: it only reads a few
+  frames either side of the current one (2 or 3 at the defaults; more with
+  a long Cycle Length and a wide range). At the very start or end of a clip
+  with no handles, it uses the frames there are.
+- **A range that doesn't include Normal Speed** (say 3 to 12 fps against
+  24) gives the look of a camera that is always slow, bright and blurred
+  throughout, with the speed still surging. The overall speed-up is left
+  out so the clip keeps its length; retime the clip in Resolve if you want
+  that too.
+- **Slow stretches are shorter on screen than fast ones.** While the
+  camera is slow it takes fewer frames, so that time goes by in fewer
+  frames. A dip to 3 fps for a second is 3 frames.
+- **On one parked frame**, changing these controls changes that frame's
+  brightness and blur, and which moment it shows by a frame or two. In a
+  shot where little moves, the moment looks the same; the swing shows when
+  you play. **Show Diagnostics** prints the camera's speed at the frame,
+  the exposure change in stops, and how far from the frame it is reading.
+- **Cost.** With Speed Change on, every frame is made from two source
+  frames by following the motion between them, on every frame of the clip.
+  Speed Change 0 and Motion Blur 0 leave only the brightness change, which
+  costs about a third as much.
 
 **Timing Shift** (effect and transition)
 
@@ -219,11 +236,11 @@ windows and hot edges throw streaks straight up or down the frame.
 
 | Control | What it does |
 | --- | --- |
-| Timing Shift | How much light goes into the streaks, as a share of a full exposure. 0 = off, 0.15 = a touch, 0.4 = strong. The picture itself keeps its brightness. Keyframe it to bring the fault in and out |
+| Timing Shift | The share of each exposure made while the film moves. 0 = off, 0.15 = a touch, 0.4 = strong. Light is moved, not added: even areas stay as they are, and a bright thing gives that share of itself to its streak. Keyframe it to bring the fault in and out |
 | Streak Length | How far the film travels in that time, as a percentage of the frame height. 100 with Into Next Frame on gives streaks the full height of the picture |
 | Streak Falloff | 0 = each streak is even along its length, easing out at the far end. Higher = brightest at the light, fading away from it |
-| Streak Softness | How soft the streaks are across their length, as a percentage of the frame width. Light that strong spreads in the film, so a streak from a big bright thing on film is a soft glowing column. 0 = fine lines, one for every bright point |
-| Ghost | How much of the streak is a second, faint picture instead: the frame caught where the film was before it moved, Streak Length away. 0 = all streak, 1 = all ghost. Around 0.15 gives streaks that end in a soft shape of the thing that threw them, as real ones do |
+| Streak Softness | A smooth sideways blur of the streaks, as a percentage of the frame width. Light that strong spreads in the film, so a streak from a big bright thing is a soft glowing column. 0 = fine lines, one for every bright point |
+| Ghost | How much of the streak gathers at its far end instead, as a second, faint picture Streak Length away. It is smeared back toward the real one, densest at the far end, so it reads as a streaky ghost rather than a clean copy. 0 = all streak, 1 = all ghost |
 | Streak Direction | Up, Down, or Up & Down |
 | Cleanup | Keeps the darker parts of the picture from streaking. 0 = everything smears, a streaky veil over the whole frame. Higher = only lights and bright edges streak, and the rest of the picture is left exactly as it was |
 | Highlight Heat | How much hotter than the rest the brightest parts count as, in stops. Rec.709 footage has its highlights clipped, so this is what makes a lamp throw a long streak. Lower it for an even smear of the whole picture |

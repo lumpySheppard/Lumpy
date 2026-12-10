@@ -159,11 +159,10 @@ void rollRows(Image& im, int roll) {
     });
 }
 
-// Timing shift, on the exposure (the RGB of `im`, alpha untouched). While
-// the shutter is open the film is still moving for a time, so light is drawn
-// out along the film's travel, `length` pixels: `amount` is how much, as a
-// share of a full exposure. The sharp picture keeps its exposure (a camera
-// with this fault is exposed for the picture, and the streaks come on top).
+// Timing shift, on the exposure (the RGB of `im`, alpha untouched). For a
+// share `amount` of the time the shutter is open the film is still moving,
+// so that share of the light is drawn out along the film's travel, `length`
+// pixels. The rest of the exposure is sharp.
 //   falloff  0 spreads the light evenly along the travel (the film at a
 //            steady speed); higher piles it up near where the film stops and
 //            fades it with distance. Either way it eases out at the far end.
@@ -174,8 +173,7 @@ void rollRows(Image& im, int roll) {
 //            faint second picture instead of a streak.
 //   soften   the streaks' softness across the travel, in pixels. Light that
 //            strong spreads in the emulsion, so a real streak is a soft column,
-//            not a bundle of hairlines. The streaks are worked out at 1/soften
-//            of the picture's width, which is also what keeps them cheap.
+//            not a bundle of hairlines.
 //   roll     moves the whole frame first.
 void timingShift(Image& im, float amount, int length, int dir, float cap, bool wrap, int roll, float falloff,
                  float cleanup, float ghost, float soften) {
@@ -209,22 +207,34 @@ void timingShift(Image& im, float amount, int length, int dir, float cap, bool w
         return smoothstep(keyLo, keyHi, Y / (1.f + Y));
     };
 
-    // 1. The light that can streak, in cells F pixels wide.
-    const int F = std::min(std::max(int(std::lround(soften)), 1), 32);
-    const int lw = (w + F - 1) / F;
+    // 1. The light that can streak.
+    const int lw = w;
     std::vector<float> layer(size_t(lw) * h * 3);
+    // Softness: that light spread sideways, smoothly (a box blur run twice
+    // is a tent), before it is drawn out.
+    const int soft = std::min(int(std::lround(std::max(soften, 0.f) * 0.5f)), std::max(0, w / 2 - 1));
     parallelFor(h, [&](int y) {
         const float* s = im.row(y);
         float* l = layer.data() + size_t(y) * lw * 3;
-        for (int cx = 0; cx < lw; ++cx) {
-            float sum[3] = {0, 0, 0};
-            const int xa = cx * F, xb = std::min(w, xa + F);
-            for (int x = xa; x < xb; ++x) {
-                const float* c = s + size_t(x) * 4;
-                const float key = keyOf(c);
-                for (int ch = 0; ch < 3; ++ch) sum[ch] += std::min(std::max(c[ch], 0.f), cap) * key;
+        for (int x = 0; x < w; ++x) {
+            const float* c = s + size_t(x) * 4;
+            const float key = keyOf(c);
+            for (int ch = 0; ch < 3; ++ch) l[x * 3 + ch] = std::min(std::max(c[ch], 0.f), cap) * key;
+        }
+        if (soft < 1) return;
+        std::vector<float> tmp(size_t(w) * 3);
+        const float norm = 1.f / float(2 * soft + 1);
+        for (int pass = 0; pass < 2; ++pass) {
+            float* a = pass == 0 ? l : tmp.data();
+            float* b = pass == 0 ? tmp.data() : l;
+            for (int ch = 0; ch < 3; ++ch) {
+                float acc = 0.f;
+                for (int i = -soft; i <= soft; ++i) acc += a[std::min(std::max(i, 0), w - 1) * 3 + ch];
+                for (int x = 0; x < w; ++x) {
+                    b[x * 3 + ch] = acc * norm;
+                    acc += a[std::min(x + soft + 1, w - 1) * 3 + ch] - a[std::max(x - soft, 0) * 3 + ch];
+                }
             }
-            for (int ch = 0; ch < 3; ++ch) l[cx * 3 + ch] = sum[ch] / float(xb - xa);
         }
     });
 
@@ -263,32 +273,55 @@ void timingShift(Image& im, float amount, int length, int dir, float cap, bool w
                     }
                 }
             }
-            if (ghostGain > 0.f)
-                for (int i = 0; i < h; ++i) {
-                    float* ad = add.data() + size_t(rowOf(i)) * nb;
-                    for (int k = 0; k < nb; ++k) ad[k] += ghostGain * src(i - L, k);
+            if (ghostGain > 0.f) {
+                // The ghost: the light that landed while the film waited at the
+                // far end of its travel. Not a clean second picture: the film
+                // was already easing away, so it is drawn back toward the real
+                // one, densest at the far end and thinning over a quarter of
+                // the travel. (A clean copy shows every edge in the picture,
+                // and the edge of the frame itself, as a hard line.)
+                //   ghost(i) = sum over k < L of q^k * light(i - L + k)
+                // run from the far end back, which is the stable way round.
+                const double sigma = std::max(2.0, 0.25 * L);
+                const double q = std::exp(-1.0 / sigma), qL = std::pow(q, L);
+                const float gn = ghostGain / float((1.0 - qL) / (1.0 - q));
+                std::vector<double> run(static_cast<size_t>(nb), 0.0);
+                for (int k = 0; k < nb; ++k) {
+                    double a = 0.0, qk = 1.0;
+                    for (int j = 0; j < L; ++j, qk *= q) a += qk * src(h - 1 - L + j, k);
+                    run[size_t(k)] = a;
                 }
+                for (int i = h - 1; i >= 0; --i) {
+                    float* ad = add.data() + size_t(rowOf(i)) * nb;
+                    for (int k = 0; k < nb; ++k) {
+                        ad[k] += gn * float(run[size_t(k)]);
+                        // step back one row: the window is light(i-1-L) .. light(i-2)
+                        run[size_t(k)] = std::max(0.0, src(i - 1 - L, k) + q * (run[size_t(k)] - qL / q * src(i - 1, k)));
+                    }
+                }
+            }
         }
         for (int y = 0; y < h; ++y)
             std::copy_n(add.data() + size_t(y) * nb, nb, layer.data() + (size_t(y) * lw + c0) * 3);
     });
 
-    // 3. The picture, plus the streaks.
+    // 3. The picture, less the light that went into the streaks, plus the
+    // streaks. Light is moved, not added: an even area comes out as it went
+    // in, and a bright thing on a dark ground gives up that share of itself.
     parallelFor(h, [&](int y) {
         float* o = im.row(y);
         const float* l = layer.data() + size_t(y) * lw * 3;
         for (int x = 0; x < w; ++x, o += 4) {
-            const float fx = std::min(std::max((float(x) + 0.5f) / float(F) - 0.5f, 0.f), float(lw - 1));
-            const int i0 = std::min(int(fx), lw - 1), i1 = std::min(i0 + 1, lw - 1);
-            const float t = fx - float(i0);
-            for (int ch = 0; ch < 3; ++ch) o[ch] += l[i0 * 3 + ch] + (l[i1 * 3 + ch] - l[i0 * 3 + ch]) * t;
+            const float share = f * keyOf(o);
+            for (int ch = 0; ch < 3; ++ch)
+                o[ch] += l[x * 3 + ch] - share * std::min(std::max(o[ch], 0.f), cap);
         }
     });
 }
 
 }  // namespace
 
-void render(const Image& in, float stops, const Look& lk, Image& out) {
+void render(const Image& in, float stops, const Look& lk, Image& out, bool inputLinear) {
     if (in.empty()) {
         if (&out != &in) out = Image(in.w, in.h);
         return;
@@ -296,9 +329,17 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
     // The work is done in `out`: its RGB holds the exposure between passes,
     // so no second full-size picture is needed.
     if (&out != &in) out = in;
-    if (!changesPicture(stops, lk)) return;
-    const int w = out.w, h = out.h;
     const Curve& cv = curveFor(lk.encoding);
+    if (!changesPicture(stops, lk)) {
+        if (inputLinear)
+            parallelFor(out.h, [&](int y) {
+                float* p = out.row(y);
+                for (int x = 0; x < out.w * 4; x += 4)
+                    for (int c = 0; c < 3; ++c) p[x + c] = enc(cv, p[x + c], lk.encoding);
+            });
+        return;
+    }
+    const int w = out.w, h = out.h;
     const bool scene = isSceneReferred(lk.encoding);
     const float W = 0.18f * std::exp2(lk.sceneCeiling);
     // How "on" the flash's side effects are: 0 at no flash, -> 1 as it builds.
@@ -363,7 +404,7 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
             for (int c = 0; c < 3; ++c) {
                 float o;
                 if (film) {
-                    const float l = dec(cv, p[c], lk.encoding);
+                    const float l = inputLinear ? p[c] : dec(cv, p[c], lk.encoding);
                     if (scene) {
                         o = std::max(l, 0.f) / W;
                         if (!O0.empty()) O0[(size_t(y) * w + x) * 3 + c] = o;
@@ -374,11 +415,11 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
                     o *= g[c];
                 } else if (lk.exposureMode == kGain) {
                     // Straight stops in linear light (unit = scene white W, or display 1).
-                    o = dec(cv, p[c], lk.encoding) / (scene ? W : 1.f) * g[c];
+                    o = (inputLinear ? p[c] : dec(cv, p[c], lk.encoding)) / (scene ? W : 1.f) * g[c];
                 } else {
                     // Gamma on the encoded value: 1 stop ~ a gamma of 2^-0.35.
                     const float ec = lk.response * (stops + uneven * d) * (1.f + bias[c]);
-                    float v = std::max(p[c], 0.f);
+                    float v = std::max(inputLinear ? encode(p[c], lk.encoding) : p[c], 0.f);
                     o = decode(std::pow(v, std::exp2(-0.35f * ec)), lk.encoding) / (scene ? W : 1.f);
                 }
                 const float add = fogAmt * lk.fogColour[c] + leakAmt * leakW * lk.leakColour[c];
@@ -803,17 +844,50 @@ struct Exposure::Impl {
         });
     }
 
+    // Bilinear sample; the same as sampleRGBA, without the edge checks when
+    // the point is inside the picture (nearly always).
+    static inline void sample(const Image& im, float x, float y, float* o) {
+        if (x >= 0.f && y >= 0.f && x < float(im.w - 1) && y < float(im.h - 1)) {
+            const int x0 = int(x), y0 = int(y);
+            const float tx = x - float(x0), ty = y - float(y0);
+            const float* a = im.px.data() + (size_t(y0) * im.w + x0) * 4;
+            const float* c = a + size_t(im.w) * 4;
+            for (int k = 0; k < 4; ++k) {
+                const float top = a[k] + (a[4 + k] - a[k]) * tx, bot = c[k] + (c[4 + k] - c[k]) * tx;
+                o[k] = top + (bot - top) * ty;
+            }
+        } else {
+            sampleRGBA(im, x, y, o);
+        }
+    }
+
     // Adds the part lo..hi (0..1) of the way from A to B, with weight `wgt`.
     void gatherSpan(const Image& A, const Image& B, const Flow& flow, float lo, float hi, double wgt) {
         if (res.empty()) res = Image(w, h);
         const int most = std::min(std::max(int(std::ceil(flow.maxMove * (hi - lo) / 1.5f)), 1), mostSamples);
+        const int gw = flow.gw, gh = flow.gh;
+        const float inv = 1.f / flow.step;
         parallelFor(h, [&](int y) {
             float* d = res.row(y);
             const float* pa = A.row(y);
             const float* pb = B.row(y);
+            // The motion along this row: between two rows of the grid first,
+            // then along the row as it goes.
+            const float fy = std::min(std::max(float(y) * inv, 0.f), float(gh - 1));
+            const int gy0 = std::min(int(fy), std::max(gh - 2, 0)), gy1 = std::min(gy0 + 1, gh - 1);
+            const float ty = fy - float(gy0);
+            std::vector<float> rvx(static_cast<size_t>(gw)), rvy(static_cast<size_t>(gw));
+            for (int i = 0; i < gw; ++i) {
+                const float ax = flow.vx[size_t(gy0) * gw + i], ay = flow.vy[size_t(gy0) * gw + i];
+                rvx[size_t(i)] = ax + (flow.vx[size_t(gy1) * gw + i] - ax) * ty;
+                rvy[size_t(i)] = ay + (flow.vy[size_t(gy1) * gw + i] - ay) * ty;
+            }
             for (int x = 0; x < w; ++x) {
-                float vx, vy;
-                flow.at(float(x), float(y), vx, vy);
+                const float fx = std::min(std::max(float(x) * inv, 0.f), float(gw - 1));
+                const int gx0 = std::min(int(fx), std::max(gw - 2, 0)), gx1 = std::min(gx0 + 1, gw - 1);
+                const float tx = fx - float(gx0);
+                const float vx = rvx[size_t(gx0)] + (rvx[size_t(gx1)] - rvx[size_t(gx0)]) * tx;
+                const float vy = rvy[size_t(gx0)] + (rvy[size_t(gx1)] - rvy[size_t(gx0)]) * tx;
                 const float move = std::fabs(vx) + std::fabs(vy);
                 float acc[4] = {0, 0, 0, 0};
                 if (move < 0.05f) {
@@ -821,20 +895,21 @@ struct Exposure::Impl {
                     const float s = 0.5f * (lo + hi);
                     for (int k = 0; k < 4; ++k) acc[k] = pa[x * 4 + k] + (pb[x * 4 + k] - pa[x * 4 + k]) * s;
                 } else {
-                    // In-between positions less than a pixel apart: as many as
+                    // In-between positions about a pixel apart: as many as
                     // the fastest thing in the frame needs at most, fewer
                     // where little moves.
-                    const int n = std::min(std::max(int(std::ceil(std::sqrt(vx * vx + vy * vy) * (hi - lo) / 0.75f)), 1), most);
+                    const int n = std::min(std::max(int(std::ceil(std::sqrt(vx * vx + vy * vy) * (hi - lo))), 1), most);
                     for (int q = 0; q < n; ++q) {
                         // The picture a fraction s of the way from A to B: what
                         // was s*v back in A, and what will be (1-s)*v on in B.
                         const float s = lo + (hi - lo) * (float(q) + 0.5f) / float(n);
                         float ca[4], cb[4];
-                        sampleRGBA(A, float(x) - s * vx, float(y) - s * vy, ca);
-                        sampleRGBA(B, float(x) + (1.f - s) * vx, float(y) + (1.f - s) * vy, cb);
+                        sample(A, float(x) - s * vx, float(y) - s * vy, ca);
+                        sample(B, float(x) + (1.f - s) * vx, float(y) + (1.f - s) * vy, cb);
                         for (int k = 0; k < 4; ++k) acc[k] += ca[k] + (cb[k] - ca[k]) * s;
                     }
-                    for (int k = 0; k < 4; ++k) acc[k] /= float(n);
+                    const float invN = 1.f / float(n);
+                    for (int k = 0; k < 4; ++k) acc[k] *= invN;
                 }
                 for (int k = 0; k < 4; ++k) d[size_t(x) * 4 + k] += acc[k] * float(wgt);
             }
@@ -920,10 +995,23 @@ void Exposure::add(Image&& frame, int time) {
     m.prevPyr = std::move(pyr);
 }
 
-bool Exposure::finish(Image& out) {
+bool Exposure::finish(Image& out, bool* linear) {
     Impl& m = *d;
+    if (linear) *linear = false;
     if (!m.early.empty()) {
         out = std::move(m.early);
+        return true;
+    }
+    if (m.total > 0 && linear) {
+        // Left in linear light for render(), which wants it that way: one
+        // trip through the encoding's curve saved in each direction.
+        const float inv = float(1.0 / m.total);
+        parallelFor(m.h, [&](int y) {
+            float* p = m.res.row(y);
+            for (int x = 0; x < m.w * 4; ++x) p[x] *= inv;
+        });
+        out = std::move(m.res);
+        *linear = true;
         return true;
     }
     if (m.total > 0) {
@@ -957,66 +1045,126 @@ void exposeMotion(std::vector<Image>& frames, const std::vector<int>& times, dou
 
 namespace {
 
-const int kCrankWaves = 4;
-// The drift: four slow waves that never line up, each this strong.
-const double kCrankWave = 0.45;
-const double kCrankPeriods[kCrankWaves] = {2.0, 1.17, 0.69, 0.41};  // of `wander`
+// u(tau): the swing, between -1 and 1. One regular wave (the rhythm) and four
+// slower and faster ones that never line up (the randomness).
+const int kCrankWaves = 5;
+const double kCrankShare[kCrankWaves - 1] = {0.45, 0.30, 0.15, 0.10};
+const double kCrankPeriod[kCrankWaves - 1] = {1.31, 2.13, 0.62, 0.37};  // of the cycle
 
-struct CrankWaves {
-    double amp[kCrankWaves + 1], omega[kCrankWaves + 1], phase[kCrankWaves + 1];
+// The camera's speed is rate(u) = c0 + a u + b u^2: a straight swing between
+// the limits, bowed (b) so that its average comes out at normal speed when
+// the limits allow. Being sums of cosines, it can be added up exactly.
+struct CrankModel {
+    bool on = false;
+    double c[kCrankWaves], w[kCrankWaves], ph[kCrankWaves];
+    double c0 = 1, a = 0, b = 0, mean = 1;
+    // (rate - mean) as plain cosines: amp * cos(om * tau + phase)
+    int n = 0;
+    double amp[kCrankWaves + kCrankWaves * kCrankWaves], om[kCrankWaves + kCrankWaves * kCrankWaves],
+        phase[kCrankWaves + kCrankWaves * kCrankWaves];
+
+    double swing(double tau) const {
+        double u = 0;
+        for (int i = 0; i < kCrankWaves; ++i) u += c[i] * std::cos(w[i] * tau + ph[i]);
+        return u;
+    }
+    double rate(double tau) const {
+        const double u = swing(tau);
+        return std::max(0.02, c0 + a * u + b * u * u);
+    }
+    // How far ahead of a steady camera the crank has got by tau, in frames.
+    double ahead(double tau) const {
+        double e = 0;
+        for (int k = 0; k < n; ++k) e += amp[k] / om[k] * std::sin(om[k] * tau + phase[k]);
+        return e / mean;
+    }
+    double reach() const {
+        double e = 0;
+        for (int k = 0; k < n; ++k) e += std::fabs(amp[k] / om[k]);
+        return e / mean;
+    }
 };
 
-CrankWaves crankWaves(const Crank& c) {
-    CrankWaves cw;
-    const double A = std::min(std::max(double(c.amount), 0.0), 1.0);
-    const double R = std::min(std::max(double(c.randomness), 0.0), 1.0);
-    // Never slower than a fifth of normal speed (and so never backwards).
-    const double swing = A * ((1.0 - R) + R * kCrankWave * kCrankWaves);
-    const double k = swing > 0.8 ? 0.8 / swing : 1.0;
+CrankModel crankModel(const Crank& ck) {
+    CrankModel m;
+    const double normal = std::max(double(ck.normal), 1.0);
+    double lo = std::max(double(ck.slowest), 0.5) / normal, hi = std::max(double(ck.fastest), 0.5) / normal;
+    if (hi < lo) std::swap(lo, hi);
+    if (!ck.on || (std::fabs(lo - 1.0) < 1e-6 && std::fabs(hi - 1.0) < 1e-6)) return m;
+    m.on = true;
     const double twoPi = 6.283185307179586;
-    cw.amp[0] = k * A * (1.0 - R);
-    cw.omega[0] = twoPi / std::max(double(c.turn), 1.0);
-    for (int i = 0; i < kCrankWaves; ++i) {
-        cw.amp[i + 1] = k * A * R * kCrankWave;
-        cw.omega[i + 1] = twoPi / (std::max(double(c.wander), 1.0) * kCrankPeriods[i]);
+    const double R = std::min(std::max(double(ck.randomness), 0.0), 1.0);
+    const double cycle = std::max(double(ck.cycle), 2.0);
+    m.c[0] = 1.0 - R;
+    m.w[0] = twoPi / cycle;
+    for (int i = 1; i < kCrankWaves; ++i) {
+        m.c[i] = R * kCrankShare[i - 1];
+        m.w[i] = twoPi / (cycle * kCrankPeriod[i - 1]);
     }
-    for (int i = 0; i <= kCrankWaves; ++i)
-        cw.phase[i] = double(mix64(mix64(c.seed) + uint64_t(i) * 977u) >> 11) / 9007199254740992.0 * twoPi;
-    return cw;
-}
-
-inline double crankOffset(const CrankWaves& cw, double tau) {  // e(tau)
-    double e = 0;
-    for (int i = 0; i <= kCrankWaves; ++i) e += cw.amp[i] / cw.omega[i] * std::sin(cw.omega[i] * tau + cw.phase[i]);
-    return e;
+    for (int i = 0; i < kCrankWaves; ++i)
+        m.ph[i] = double(mix64(mix64(ck.seed) + uint64_t(i) * 977u) >> 11) / 9007199254740992.0 * twoPi;
+    double m2 = 0;  // the average of u^2
+    for (int i = 0; i < kCrankWaves; ++i) m2 += 0.5 * m.c[i] * m.c[i];
+    const double mid = 0.5 * (lo + hi);
+    m.a = 0.5 * (hi - lo);
+    // Bow the swing so the average speed is normal: more time a little fast,
+    // with deeper dips (or the other way round). Only as far as keeps "more
+    // swing" meaning "faster" all the way; past that the average moves.
+    if (lo < 1.0 && hi > 1.0) m.b = std::min(std::max((mid - 1.0) / (1.0 - m2), -0.5 * m.a), 0.5 * m.a);
+    m.c0 = mid - m.b;
+    m.mean = m.c0 + m.b * m2;
+    // rate - mean = a u + b (u^2 - m2), multiplied out into cosines.
+    const double tooSlow = twoPi / 3000.0;  // a wave this slow is as good as a constant
+    auto term = [&](double amp, double om, double phase) {
+        if (std::fabs(amp) < 1e-12) return;
+        if (om < 0) {
+            om = -om;
+            phase = -phase;
+        }
+        if (om < tooSlow) return;
+        m.amp[m.n] = amp;
+        m.om[m.n] = om;
+        m.phase[m.n] = phase;
+        ++m.n;
+    };
+    for (int i = 0; i < kCrankWaves; ++i) {
+        term(m.a * m.c[i], m.w[i], m.ph[i]);
+        term(m.b * 0.5 * m.c[i] * m.c[i], 2.0 * m.w[i], 2.0 * m.ph[i]);
+        for (int j = i + 1; j < kCrankWaves; ++j) {
+            term(m.b * m.c[i] * m.c[j], m.w[i] + m.w[j], m.ph[i] + m.ph[j]);
+            term(m.b * m.c[i] * m.c[j], m.w[i] - m.w[j], m.ph[i] - m.ph[j]);
+        }
+    }
+    return m;
 }
 
 }  // namespace
 
 double crankRate(const Crank& c, double tau) {
-    const CrankWaves cw = crankWaves(c);
-    double r = 1.0;
-    for (int i = 0; i <= kCrankWaves; ++i) r += cw.amp[i] * std::cos(cw.omega[i] * tau + cw.phase[i]);
-    return r;
+    const CrankModel m = crankModel(c);
+    return m.on ? m.rate(tau) : 1.0;
+}
+
+double crankMean(const Crank& c) {
+    const CrankModel m = crankModel(c);
+    return m.on ? m.mean : 1.0;
 }
 
 double crankReach(const Crank& c) {
-    const CrankWaves cw = crankWaves(c);
-    double e = 0;
-    for (int i = 0; i <= kCrankWaves; ++i) e += cw.amp[i] / cw.omega[i];
-    return e;
+    const CrankModel m = crankModel(c);
+    return m.on ? m.reach() : 0.0;
 }
 
 double crankTime(const Crank& c, double n) {
-    if (c.amount <= 0.f) return n;
-    const CrankWaves cw = crankWaves(c);
-    // theta(tau) = tau + e(tau) only ever rises, and tau is within the reach of n.
-    double reach = 0;
-    for (int i = 0; i <= kCrankWaves; ++i) reach += cw.amp[i] / cw.omega[i];
+    const CrankModel m = crankModel(c);
+    if (!m.on || m.n == 0) return n;
+    // Frame n is taken when the crank has turned n frames' worth:
+    // tau + ahead(tau) = n. That only ever rises, and tau is within reach of n.
+    const double reach = m.reach();
     double lo = n - reach - 1e-6, hi = n + reach + 1e-6;
     for (int it = 0; it < 60; ++it) {
         const double mid = 0.5 * (lo + hi);
-        if (mid + crankOffset(cw, mid) < n) lo = mid;
+        if (mid + m.ahead(mid) < n) lo = mid;
         else hi = mid;
     }
     return 0.5 * (lo + hi);

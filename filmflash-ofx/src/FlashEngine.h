@@ -114,7 +114,9 @@ void parallelFor(int n, const std::function<void(int)>& fn);
 
 // Expose `in` by `stops` extra stops through the film model into `out`.
 // `out` may be `in`.
-void render(const Image& in, float stops, const Look& look, Image& out);
+// `inputLinear`: `in` is already in linear light (see Exposure::finish);
+// `out` is encoded either way.
+void render(const Image& in, float stops, const Look& look, Image& out, bool inputLinear = false);
 
 // Transition envelope: extra stops at transition position p in [0, 1].
 struct Envelope {
@@ -145,30 +147,36 @@ float speedFactor(const Speed& s, float stops);
 float blurFrames(const Speed& s, float stops);
 
 // A hand-cranked camera. The operator turns a handle, and the handle never
-// turns evenly: it surges once a turn with the push and pull of the arm, and
-// drifts as the hand tires or hurries. A frame taken while the crank is slow
-// sat behind the open shutter for longer, so it is brighter and more blurred;
-// and since the film is shown at a steady rate, the action in it runs fast.
+// turns evenly: the camera runs anywhere between a slowest and a fastest
+// speed. A frame taken while it is slow sat behind the open shutter for
+// longer, so it is brighter and more blurred; and since the film is shown at
+// a steady rate, the action in it runs fast.
 //
-// The crank's angle is theta(tau) = tau + e(tau), counted in frames against
-// real time tau (also in frames): frame n is taken at the tau where
-// theta(tau) = n. e is a sum of sines, so it never strays far (the clip keeps
-// its length and only a few frames of handles are needed), every frame can be
-// worked out on its own, and the crank's rate, 1 + e'(tau), swings evenly
-// about normal speed.
+// The speed is a few slow waves added up, bent so that it swings between the
+// two limits. Exposure and blur follow the camera's real speed. The action's
+// speed follows it too, but measured against the camera's average speed
+// rather than against normal: so the clip keeps its length whatever the
+// limits are (a crank that is always slow gives the bright, blurred look
+// without also retiming the clip), only a few frames either side of the
+// current one are ever needed, and every frame can be worked out on its own.
 struct Crank {
-    float amount = 0.f;      // how far the rate swings from normal, 0 = a motor
-    float randomness = 0.5f; // 0 = the same surge every turn, 1 = all drift
-    float turn = 8.f;        // frames per turn of the handle
-    float wander = 36.f;     // frames over which the drift changes
+    bool on = false;
+    float slowest = 12.f;    // frames per second, at the bottom of a swing
+    float fastest = 32.f;    // ... and at the top
+    float normal = 24.f;     // the speed at which nothing changes (the footage's frame rate)
+    float cycle = 24.f;      // frames one slow-fast-slow swing lasts
+    float randomness = 0.5f; // 0 = every swing the same, 1 = no two alike
     uint32_t seed = 1;
 };
-// The crank's rate at real time tau, as a multiple of normal speed (always > 0).
+// The camera's speed at real time tau, as a multiple of normal (always > 0).
 double crankRate(const Crank& c, double tau);
 // The real time at which frame n is taken. Within crankReach() of n.
 double crankTime(const Crank& c, double n);
 // The furthest crankTime() ever gets from n, in frames.
 double crankReach(const Crank& c);
+// The camera's average speed, as a multiple of normal (1 when the limits
+// straddle normal speed evenly enough).
+double crankMean(const Crank& c);
 
 // Source frames to average for a frame centred at source time `t` with an
 // exposure window `width` frames wide (box filter over whole frames).
@@ -195,7 +203,10 @@ public:
     ~Exposure();
     void add(Image&& frame, int time);  // a frame of another size is ignored
     bool needsMore() const;             // false once frames past the exposure can't matter
-    bool finish(Image& out);            // false if no frame was added
+    // False if no frame was added. With `linear`, the result may be left in
+    // linear light (for render(), which then skips decoding it): *linear
+    // says whether it was.
+    bool finish(Image& out, bool* linear = nullptr);
 private:
     struct Impl;
     std::unique_ptr<Impl> d;

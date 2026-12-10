@@ -30,41 +30,72 @@ Image lamp(int w, int h, int lx, int ly) {
 
 int main() {
     // ---- the crank
-    for (const Crank& c : {Crank{0.3f, 0.5f, 8.f, 36.f, 1}, Crank{1.f, 1.f, 8.f, 36.f, 7}, Crank{0.6f, 0.f, 12.f, 36.f, 3}}) {
-        std::printf("amount %.1f, randomness %.1f, turn %.0f:\n", c.amount, c.randomness, c.turn);
+    struct Case { Crank c; const char* what; };
+    auto mk = [](float slow, float fast, float cycle, float rnd, uint32_t seed) {
+        Crank c;
+        c.on = true;
+        c.slowest = slow;
+        c.fastest = fast;
+        c.normal = 24.f;
+        c.cycle = cycle;
+        c.randomness = rnd;
+        c.seed = seed;
+        return c;
+    };
+    const Case cases[] = {{mk(12, 32, 24, 0.5f, 1), "12 to 32 fps, the defaults"},
+                          {mk(3, 36, 24, 0.f, 7), "3 to 36 fps, no randomness"},
+                          {mk(3, 36, 60, 1.f, 3), "3 to 36 fps, all randomness, long cycle"},
+                          {mk(3, 12, 24, 0.5f, 5), "3 to 12 fps: always slow"},
+                          {mk(30, 48, 12, 0.3f, 9), "30 to 48 fps: always fast"}};
+    for (const Case& cs : cases) {
+        const Crank& c = cs.c;
         const int N = 4000;
-        const double reach = crankReach(c);
-        bool rises = true, near = true, rateOk = true, matches = true;
+        const double reach = crankReach(c), mean = crankMean(c);
+        const double lo = c.slowest / c.normal, hi = c.fastest / c.normal;
+        bool rises = true, near = true, inRange = true, matches = true;
         double slowest = 1e9, fastest = 0, prev = crankTime(c, 0.0);
         for (int n = 1; n <= N; ++n) {
             const double tau = crankTime(c, n), rate = crankRate(c, tau);
             rises = rises && tau > prev;
             near = near && std::fabs(tau - n) <= reach + 1e-6;
-            rateOk = rateOk && rate >= 0.19;
-            // The action advances 1/rate frames per frame shown.
-            const double step = crankTime(c, n + 0.01) - crankTime(c, n - 0.01);
-            matches = matches && std::fabs(step / 0.02 - 1.0 / rate) < 0.02 / rate;
+            inRange = inRange && rate >= lo - 1e-6 && rate <= hi + 1e-6;
+            // The action advances (average speed / speed) frames per frame shown.
+            const double step = (crankTime(c, n + 0.01) - crankTime(c, n - 0.01)) / 0.02;
+            matches = matches && std::fabs(step * rate / mean - 1.0) < 0.02;
             slowest = std::min(slowest, rate);
             fastest = std::max(fastest, rate);
             prev = tau;
         }
-        std::printf("      rate %.2fx to %.2fx, never more than %.1f frames from where a motor would be\n", slowest,
-                    fastest, reach);
+        const double length = (crankTime(c, N) - crankTime(c, 0)) / N;
+        std::printf("%s:\n      runs %.1f to %.1f fps (average %.1f), never more than %.1f frames from a steady camera\n",
+                    cs.what, slowest * c.normal, fastest * c.normal, mean * c.normal, reach);
         check(rises, "time only runs forward");
-        check(near, "the clip keeps its length (stays within reach of the frame number)");
-        check(rateOk, "never slower than a fifth of normal speed");
-        check(matches, "action speed is 1 / crank speed");
-        check(fastest - slowest > c.amount * 0.5, "the speed really swings");
+        check(near && std::fabs(length - 1.0) < 0.01, "the clip keeps its length");
+        check(inRange, "the speed stays between Slowest and Fastest");
+        check(matches, "the action runs fast when the camera is slow, in proportion");
+        check(fastest - slowest > 0.5 * (hi - lo) * (c.randomness > 0.9f ? 0.6 : 1.0), "the speed really swings across the range");
+        if (&cs == &cases[0]) check(std::fabs(mean - 1.0) < 1e-6, "its average is normal speed");
     }
     {
-        Crank c{0.5f, 0.f, 10.f, 36.f, 2};
+        const Crank c = mk(3, 36, 24, 0.f, 7);
+        double lowest = 1e9, highest = 0;
+        for (int n = 0; n < 2000; ++n) {
+            const double r = crankRate(c, n * 0.05);
+            lowest = std::min(lowest, r);
+            highest = std::max(highest, r);
+        }
+        check(std::fabs(lowest * 24 - 3) < 0.05 && std::fabs(highest * 24 - 36) < 0.05,
+              "no randomness: every swing goes all the way to Slowest and Fastest");
         bool periodic = true;
         for (int n = 0; n < 200; ++n)
-            periodic = periodic && std::fabs((crankTime(c, n + 10) - crankTime(c, n)) - 10.0) < 1e-6;
-        check(periodic, "randomness 0: the same surge every turn");
-        Crank off{0.f, 0.5f, 8.f, 36.f, 2};
-        check(crankTime(off, 123.0) == 123.0 && crankRate(off, 55.5) == 1.0, "amount 0: a motor");
-        Crank a{0.4f, 1.f, 8.f, 36.f, 1}, b = a;
+            periodic = periodic && std::fabs((crankTime(c, n + 24) - crankTime(c, n)) - 24.0) < 1e-6;
+        check(periodic, "... and every cycle is the same");
+        Crank off = c;
+        off.on = false;
+        check(crankTime(off, 123.0) == 123.0 && crankRate(off, 55.5) == 1.0, "off: a motor");
+        Crank still = mk(24, 24, 24, 0.5f, 1);
+        check(crankTime(still, 77.0) == 77.0 && crankRate(still, 5.0) == 1.0, "Slowest = Fastest = Normal: nothing changes");
+        Crank a = mk(12, 32, 24, 1.f, 1), b = a;
         b.seed = 2;
         check(crankTime(a, 77.0) == crankTime(a, 77.0) && std::fabs(crankTime(a, 77.0) - crankTime(b, 77.0)) > 1e-3,
               "seed changes the pattern, and only the seed");
@@ -124,7 +155,9 @@ int main() {
         check(at(up, ly - 10) > at(up, ly - 30), "brightest next to the light");
         check(std::fabs(at(up, ly + 20) - 0.05f) < 0.01f && std::fabs(at(up, ly - 80) - 0.05f) < 0.01f,
               "nothing below the light, nothing past the streak's length");
-        check(at(up, ly) > 0.99f, "the light itself keeps its exposure");
+        check(at(up, ly) > 0.99f, "the light itself stays as bright");
+        check(std::fabs(up.row(ly + 40)[4] - 0.05f) < 0.001f && std::fabs(up.row(ly - 90)[4] - 0.05f) < 0.001f,
+              "an even area comes out exactly as it went in");
         check(std::fabs(up.row(ly - 10)[size_t(lx + 10) * 4] - 0.05f) < 0.01f, "the streak is straight");
 
         lk.shiftDirection = -1;
@@ -155,15 +188,18 @@ int main() {
               "Streak Softness: the streak is a soft column, wider than the light");
         lk.shiftFalloff = 1.f;
 
-        // Ghost: the light again, once, at the far end of the travel.
+        // Ghost: the light again at the far end of the travel, smeared back
+        // toward the real one (not a clean copy, which shows hard edges).
         lk.shiftGhost = 1.f;
         Image ghost = lamp(w, h, lx, ly);
         render(ghost, 0.f, lk, ghost);
         lk.shiftGhost = 0.f;
-        std::printf("      all ghost: %.3f at the far end (60 rows up), %.3f half way there\n", at(ghost, ly - 60),
-                    at(ghost, ly - 30));
-        check(at(ghost, ly - 60) > 0.5f && std::fabs(at(ghost, ly - 30) - 0.05f) < 0.01f,
-              "Ghost: a second picture at the end of the travel, nothing in between");
+        std::printf("      all ghost: %.3f at the far end (60 rows up), %.3f at 45, %.3f at 20, %.3f beyond (70)\n",
+                    at(ghost, ly - 60), at(ghost, ly - 45), at(ghost, ly - 20), at(ghost, ly - 70));
+        check(at(ghost, ly - 60) > 0.3f && at(ghost, ly - 60) > at(ghost, ly - 45) &&
+                  at(ghost, ly - 45) > at(ghost, ly - 20) && std::fabs(at(ghost, ly - 70) - 0.05f) < 0.01f,
+              "Ghost: a second picture at the end of the travel, densest there, thinning back");
+        check(at(ghost, ly - 45) > 0.08f, "... smeared along the travel, not a clean copy");
 
         // Cleanup: a mid-grey frame smears everywhere without it; with it the
         // grey is left alone and the light still streaks.

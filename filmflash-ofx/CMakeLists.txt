@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(FilmFlash VERSION 1.10.0 LANGUAGES CXX)
+project(FilmFlash VERSION 1.11.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -74,13 +74,26 @@ if(NOT WIN32)
   # each frame was taken, the same picture whatever order frames render in.
   add_test(NAME effect_hand_crank
            COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crank.rgb --context filter
-                   --offset 8 --frames 32 --set timing=3 --set handCrank=0.5 --set crankRandomness=0.7
+                   --offset 8 --frames 32 --set timing=3 --set crankOn=1 --set crankSlowest=10
+                   --set crankFastest=36 --set crankRandomness=0.7
                    --expect-fetches-above 1.5 --expect-no-failed-fetches --max-below 1.0)
   # ... on top of a run-out, on log footage.
   add_test(NAME effect_hand_crank_with_run_out
            COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crank_out.rgb --context filter
                    --frames 40 --set timing=1 --set flashLength=16 --set speedRamp=16 --set spareHandles=8
-                   --set handCrank=0.3 --set encoding=5 --expect-mean-above 39:0.6 --expect-fetches-above 1.5)
+                   --set crankOn=1 --set encoding=5 --expect-mean-above 39:0.6 --expect-fetches-above 1.5)
+  # A crank that is always slow (3 to 12 fps against 24): brighter and
+  # blurred, without running off the end of the clip.
+  add_test(NAME effect_hand_crank_always_slow
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crank_slow.rgb --context filter
+                   --offset 8 --frames 32 --set timing=3 --set crankOn=1 --set crankSlowest=3
+                   --set crankFastest=12 --expect-mean-above 16:0.55 --expect-no-failed-fetches --max-below 1.0)
+  # Reset Hand Crank puts the controls back.
+  add_test(NAME hand_crank_reset
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crank_reset.rgb --context filter
+                   --set timing=3 --set crankOn=1 --set crankSlowest=5 --set crankCycle=90 --press resetCrank@0
+                   --expect crankOn=0 --expect crankSlowest=12 --expect crankCycle=24
+                   --expect-identity-at 0:Source --expect-identity-at 30:Source)
   # Timing Off with everything at 0 leaves the clip alone.
   add_test(NAME effect_off_is_identity
            COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_off.rgb --context filter

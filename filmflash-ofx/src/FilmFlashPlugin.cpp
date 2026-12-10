@@ -43,7 +43,7 @@ enum P {
     P_UNEVEN, P_ANGLE, P_LEAK, P_LEAKCOL, P_CEILING,
     P_SPEEDUP, P_MAXSPEED, P_BLUR, P_SHUTTER, P_MAXBLUR,
     P_DIAG, P_HANDLES, P_SPEEDCURVE, P_RAMP,
-    P_CRANK, P_CRANKRAND, P_CRANKTURN, P_CRANKWANDER, P_CRANKEXP, P_CRANKSPEED,
+    P_CRANK, P_CRANKSLOW, P_CRANKFAST, P_CRANKFPS, P_CRANKCYCLE, P_CRANKRAND, P_CRANKEXP, P_CRANKSPEED,
     P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP, P_TSFALL, P_TSCLEAN, P_TSGHOST, P_TSSOFT, P_TSPRESET,
     P_COUNT
 };
@@ -156,33 +156,39 @@ const std::vector<PDef>& defs() {
          "Cap on the blur, in frames of action. More costs render time.", {6}, 0, 32, 0, 12,
          {}},
 
-        {P_CRANK, "handCrank", kDbl, kFilterOnly, "grpCrank", "Hand Crank",
-         "A camera turned by hand never runs evenly. When the crank slows, the frame is "
-         "exposed for longer: it comes out brighter and more blurred, and the action in it "
-         "runs fast. When it hurries, darker, crisper and slow. This is how far the speed "
-         "swings from normal: 0 = off (a motor), 0.2 = a steady hand, 0.5 = a wild one. For "
-         "the crank alone, set Timing to Off.",
+        {P_CRANK, "crankOn", kBool, kFilterOnly, "grpCrank", "Hand Crank",
+         "A camera turned by hand never runs evenly: its speed swings between Slowest and "
+         "Fastest. When it is slow, the frame is exposed for longer: brighter, more blurred, "
+         "and the action in it runs fast. When it is fast: darker, crisper, slower. For the "
+         "crank on its own, set Timing to Off.",
          {0}, 0, 1, 0, 1, {}},
+        {P_CRANKSLOW, "crankSlowest", kDbl, kFilterOnly, "grpCrank", "Slowest (fps)",
+         "The camera's speed at the bottom of a swing, in frames per second. Half of Normal "
+         "Speed is one stop brighter and twice as fast; a quarter is two stops and four times.",
+         {12}, 1, 240, 1, 60, {}},
+        {P_CRANKFAST, "crankFastest", kDbl, kFilterOnly, "grpCrank", "Fastest (fps)",
+         "The camera's speed at the top of a swing, in frames per second. Above Normal Speed "
+         "the picture is darker and the action slower.",
+         {32}, 1, 240, 1, 60, {}},
+        {P_CRANKFPS, "crankNormal", kDbl, kFilterOnly, "grpCrank", "Normal Speed (fps)",
+         "The speed at which nothing changes: your footage's frame rate. Slowest and Fastest "
+         "are measured against this.",
+         {24}, 1, 240, 12, 60, {}},
+        {P_CRANKCYCLE, "crankCycle", kDbl, kFilterOnly, "grpCrank", "Cycle Length (frames)",
+         "How long one swing from slow to fast and back takes, in frames. Short = a quick "
+         "flutter; long = each slow-down and speed-up lasts.",
+         {24}, 2, 480, 4, 120, {}},
         {P_CRANKRAND, "crankRandomness", kDbl, kFilterOnly, "grpCrank", "Randomness",
-         "0 = the same surge on every turn of the handle, like clockwork. 1 = no rhythm at "
-         "all, the speed just drifts. In between, a rhythm that wanders.",
+         "0 = every swing the same, like clockwork. 1 = no two alike: some short, some long, "
+         "some shallow, some deep.",
          {0.5}, 0, 1, 0, 1, {}},
-        {P_CRANKTURN, "crankTurn", kDbl, kFilterOnly, "grpCrank", "Turn Length (frames)",
-         "Frames per turn of the handle: the length of the regular surge. Real cameras took "
-         "8 frames a turn, two turns a second.",
-         {8}, 2, 240, 2, 48, {}},
-        {P_CRANKWANDER, "crankWander", kDbl, kFilterOnly, "grpCrank", "Wander (frames)",
-         "How slowly the random part drifts. Short = nervous, long = lazy swells. Long, "
-         "strong swells read further ahead and behind in the clip (a few frames of handles).",
-         {36}, 4, 480, 8, 120, {}},
         {P_CRANKEXP, "crankExposure", kDbl, kFilterOnly, "grpCrank", "Exposure Change",
-         "How much the brightness follows the crank. 1 = as a real camera (half speed is one "
-         "stop over), 0 = none.",
+         "How much the brightness follows the camera's speed. 1 = as a real camera, 0 = none.",
          {1}, 0, 3, 0, 2, {}},
         {P_CRANKSPEED, "crankSpeed", kDbl, kFilterOnly, "grpCrank", "Speed Change",
-         "How much the action speeds up and slows down with the crank. 1 = as a real camera, "
-         "0 = the timing is left alone. The blur follows Motion Blur, Shutter Angle and Max "
-         "Blur under Camera Speed.",
+         "How much the action speeds up and slows down with the camera. 1 = as a real camera, "
+         "0 = the timing is left alone (and playback is quicker). The blur follows Motion "
+         "Blur, Shutter Angle and Max Blur under Camera Speed.",
          {1}, 0, 2, 0, 1, {}},
 
         {P_TSPRESET, "shiftPreset", kChoice, kBoth, "grpShift", "Streak Preset",
@@ -420,6 +426,7 @@ struct Plan {
     double readMin = -1e18, readMax = 1e18;  // never read source frames outside this
     bool between = false;       // make the in-between picture when sFrom falls between frames
     double crankRate = 1.0;     // hand crank: the camera's speed at this frame, x normal
+    double crankFps = 0.0;      // ... and in frames per second
     bool identity(double t) const {
         return stops == 0.f && blur == 0.f && std::fabs(sFrom - t) < 1e-9 && std::fabs(sTo - t) < 1e-9 &&
                (toWeight == 0.f || toWeight == 1.f);
@@ -428,10 +435,12 @@ struct Plan {
 
 flash::Crank crankFrom(const Values& v) {
     flash::Crank c;
-    c.amount = v.f(P_CRANK);
+    c.on = v.v[P_CRANK][0] != 0.0;
+    c.slowest = v.f(P_CRANKSLOW);
+    c.fastest = v.f(P_CRANKFAST);
+    c.normal = v.f(P_CRANKFPS);
+    c.cycle = v.f(P_CRANKCYCLE);
     c.randomness = v.f(P_CRANKRAND);
-    c.turn = v.f(P_CRANKTURN);
-    c.wander = v.f(P_CRANKWANDER);
     c.seed = uint32_t(v.v[P_SEED][0]);
     return c;
 }
@@ -657,11 +666,12 @@ Plan planFor(Instance* in, const Values& v, double t) {
         // shutter was open 1/rate as long (brighter, more blur), and the
         // action has got to tau, not t.
         const flash::Crank ck = crankFrom(v);
-        if (ck.amount > 0.f) {
+        if (ck.on) {
             const double tau = flash::crankTime(ck, t);
             const double rate = flash::crankRate(ck, tau);
             const float camStops = float(-std::log2(rate));
             pl.crankRate = rate;
+            pl.crankFps = rate * std::max(1.0, double(ck.normal));
             pl.sFrom += (tau - t) * v.f(P_CRANKSPEED);
             pl.blur = flash::blurFrames(sp, pl.stops + camStops);
             pl.stops += camStops * v.f(P_CRANKEXP);
@@ -687,10 +697,19 @@ bool fetch(OfxImageClipHandle clip, double t, flash::Image& img, OfxRectI& bound
     bool ok = data && w > 0 && hh > 0 && depth && comps &&
               !std::strcmp(depth, kOfxBitDepthFloat) && !std::strcmp(comps, kOfxImageComponentRGBA);
     if (ok) {
-        img = flash::Image(w, hh);
-        for (int y = 0; y < hh; ++y)
-            std::memcpy(img.row(y), static_cast<const char*>(data) + std::ptrdiff_t(y) * rowBytes,
-                        size_t(w) * 4 * sizeof(float));
+        img.w = w;
+        img.h = hh;
+        const size_t rowFloats = size_t(w) * 4;
+        if (rowBytes == int(rowFloats * sizeof(float))) {
+            // Rows packed together: one copy, without clearing the memory first.
+            const float* p = static_cast<const float*>(data);
+            img.px.assign(p, p + rowFloats * size_t(hh));
+        } else {
+            img.px.resize(rowFloats * size_t(hh));
+            for (int y = 0; y < hh; ++y)
+                std::memcpy(img.row(y), static_cast<const char*>(data) + std::ptrdiff_t(y) * rowBytes,
+                            rowFloats * sizeof(float));
+        }
     }
     gFx->clipReleaseImage(h);
     return ok;
@@ -778,6 +797,14 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
                     gProp->propSetInt(gp, kOfxParamPropGroupOpen, 0, g.open ? 1 : 0);
                 }
             openGroup = d.group;
+        }
+        if (d.id == P_TSPRESET && !transition) {
+            // Reset Hand Crank closes the Hand Crank group (its controls are defined just before).
+            OfxPropertySetHandle bp;
+            gParam->paramDefine(ps, kOfxParamTypePushButton, "resetCrank", &bp);
+            gProp->propSetString(bp, kOfxPropLabel, 0, "Reset Hand Crank");
+            gProp->propSetString(bp, kOfxParamPropHint, 0, "Put every Hand Crank control back to where it started.");
+            gProp->propSetString(bp, kOfxParamPropParent, 0, "grpCrank");
         }
         if (d.id == P_TSHIFT) {
             // Apply Streak Preset sits right after the preset list (defined just before).
@@ -884,6 +911,19 @@ OfxStatus instanceChanged(OfxImageEffectHandle effect, OfxPropertySetHandle inAr
     Instance* in = getInstance(effect);
     double t = 0;
     gProp->propGetDouble(inArgs, kOfxPropTime, 0, &t);
+    if (!std::strcmp(name, "resetCrank")) {
+        if (!in) return kOfxStatOK;
+        OfxParamSetHandle ps;
+        gFx->getParamSet(effect, &ps);
+        gParam->paramEditBegin(ps, "Reset Hand Crank");
+        for (const PDef& d : defs()) {
+            if (!d.group || std::strcmp(d.group, "grpCrank") || !in->h[d.id]) continue;
+            if (d.type == kDbl) gParam->paramSetValue(in->h[d.id], d.def[0]);
+            else gParam->paramSetValue(in->h[d.id], int(d.def[0]));
+        }
+        gParam->paramEditEnd(ps);
+        return kOfxStatOK;
+    }
     if (!std::strcmp(name, "applyShiftPreset")) {
         if (!in || !in->h[P_TSPRESET]) return kOfxStatOK;
         int which = 0;
@@ -958,8 +998,9 @@ struct FetchStats {
 };
 
 bool gather(OfxImageClipHandle clip, double s, float width, double t, int encoding, bool between,
-            flash::Image& out, OfxRectI& bounds, FetchStats* st = nullptr,
+            flash::Image& out, OfxRectI& bounds, bool& linear, FetchStats* st = nullptr,
             double readMin = -1e18, double readMax = 1e18) {
+    linear = false;  // (set when the picture comes back in linear light)
     s = std::min(std::max(s, readMin), readMax);
     if (std::fabs(s - std::round(s)) < 1e-3) s = std::round(s);
     // Every frame the exposure touches (a real exposure is continuous, so the
@@ -1012,7 +1053,7 @@ bool gather(OfxImageClipHandle clip, double s, float width, double t, int encodi
         }
         return fetch(clip, t, out, bounds);
     }
-    return ex.finish(out);
+    return ex.finish(out, &linear);
 }
 
 // ---------------------------------------------------------------- diagnostics
@@ -1106,23 +1147,23 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
 
     flash::Image a, b;
     OfxRectI ab{0, 0, 0, 0}, bb{0, 0, 0, 0};
-    bool haveA = false, haveB = false;
+    bool haveA = false, haveB = false, linA = false, linB = false;
     const bool diag = v.v[P_DIAG][0] != 0.0;
     FetchStats sa, sb;
     if (!in->transition) {
-        haveA = gather(in->src, pl.sFrom, pl.blur, t, lk.encoding, pl.between, a, ab, diag ? &sa : nullptr,
+        haveA = gather(in->src, pl.sFrom, pl.blur, t, lk.encoding, pl.between, a, ab, linA, diag ? &sa : nullptr,
                        pl.readMin, pl.readMax);
     } else {
-        if (pl.toWeight < 1.f) haveA = gather(in->from, pl.sFrom, pl.blur, t, lk.encoding, false, a, ab, diag ? &sa : nullptr);
-        if (pl.toWeight > 0.f) haveB = gather(in->to, pl.sTo, pl.blur, t, lk.encoding, false, b, bb, diag ? &sb : nullptr);
+        if (pl.toWeight < 1.f) haveA = gather(in->from, pl.sFrom, pl.blur, t, lk.encoding, false, a, ab, linA, diag ? &sa : nullptr);
+        if (pl.toWeight > 0.f) haveB = gather(in->to, pl.sTo, pl.blur, t, lk.encoding, false, b, bb, linB, diag ? &sb : nullptr);
     }
     if (!haveA && !haveB) return gFx->abort(effect) ? kOfxStatOK : kOfxStatFailed;
 
     const int width = haveA ? a.w : b.w;
     lk.halationRadius = v.f(P_HALSIZE) / 100.f * float(width);
     shiftFor(v, int(std::lround(t)), width, haveA ? a.h : b.h, lk);
-    if (haveA) flash::render(a, pl.stops, lk, a);
-    if (haveB) flash::render(b, pl.stops, lk, b);
+    if (haveA) flash::render(a, pl.stops, lk, a, linA);
+    if (haveB) flash::render(b, pl.stops, lk, b, linB);
     const float wb = haveA && haveB ? pl.toWeight : (haveB ? 1.f : 0.f);
 
     OfxPropertySetHandle dh = nullptr;
@@ -1170,7 +1211,8 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             static const char* const tm[] = {"KEYFRAME", "RUN-OUT AT END OF CLIP", "RUN-UP AT START OF CLIP", "OFF"};
             lines.push_back(std::string("TIMING ") + tm[pl.timing] + "   BLUR " + fmt("%.2f", pl.blur) + " FR");
             if (pl.between)
-                lines.push_back("HAND CRANK AT " + fmt("%.2f", pl.crankRate) + "X SPEED   READS " +
+                lines.push_back("HAND CRANK AT " + fmt("%.1f", pl.crankFps) + " FPS (" + fmt("%.2f", pl.crankRate) +
+                                "X)   EXPOSURE " + fmt("%+.2f", -std::log2(pl.crankRate)) + " STOPS   READS " +
                                 fmt("%+.2f", pl.sFrom - t) + " FR");
             if (pl.timing == 1 || pl.timing == 2) {
                 if (!pl.haveRange) {
@@ -1228,7 +1270,7 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
 
 void setHost(OfxHost* host) { gHost = host; }
 
-OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, 1, 10, setHost, mainEntry};
+OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, 1, 11, setHost, mainEntry};
 
 }  // namespace
 
