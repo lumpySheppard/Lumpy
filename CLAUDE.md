@@ -1,0 +1,90 @@
+# Lumpy: OpenFX plugins for DaVinci Resolve (macOS)
+
+Three plugins, each in its own folder with its own CMake project, README and
+tests. All are plain OFX C API, C++17, no dependencies beyond the vendored
+OpenFX headers in `third_party/openfx`.
+
+| Folder | Plugin | What it is |
+| --- | --- | --- |
+| `datamosh-ofx/` | EriksTV | Datamosh (Drag / Bloom), codec-style motion |
+| `filmflash-ofx/` | FilmFlash | Film run-out flash, Hand Crank, Timing Shift |
+| `gateflare-ofx/` | GateFlare | Film-gate edge flare |
+
+- `src/*Engine.*` is the image work (no OFX in it); `src/*Plugin.cpp` is the
+  OFX glue (parameters, fetching frames, caches).
+- `ofx-testhost/minihost.cpp` is a small OFX host shared by all three; the
+  tests load the built plugin through it. `shared/Encodings.h` is shared too.
+- Each README documents every control. Keep it in step with the code.
+
+## Build, test, install (on the Mac)
+
+Needs Xcode Command Line Tools (`xcode-select --install`) and CMake
+(`brew install cmake`).
+
+```
+cd filmflash-ofx            # or datamosh-ofx, gateflare-ofx
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Install the build into Resolve (quit Resolve first, restart it after):
+
+```
+B=build/FilmFlash.ofx.bundle          # EriksTV.ofx.bundle, GateFlare.ofx.bundle
+codesign --force --sign - --timestamp=none "$B"
+sudo rm -rf "/Library/OFX/Plugins/$(basename "$B")"
+sudo ditto "$B" "/Library/OFX/Plugins/$(basename "$B")"
+```
+
+The effects appear under OpenFX > Lumpy. CI (`.github/workflows/ofx-plugins.yml`)
+builds universal binaries and uploads one artifact per plugin; a newer push
+cancels a run still in progress.
+
+Useful when something goes wrong in Resolve:
+- Crash reports: `~/Library/Logs/DiagnosticReports/` (files starting `Resolve`).
+- Resolve's logs: `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/logs/`.
+- Each plugin has a **Show Diagnostics** control that prints what it is doing
+  on the picture (EriksTV includes a timing line).
+- Timing traces outside a host: `ERIKSTV_LOG=1`, `FILMFLASH_LOG=1` with minihost.
+
+## Rules for changes
+
+- Bump the version in both places: the plugin's `CMakeLists.txt`
+  (`project(... VERSION x.y.0)`) and its `*Plugin.cpp`.
+- Every behaviour change gets a test in that plugin's `CMakeLists.txt` (or a
+  small tool under `tools/`). Never weaken, skip or delete a test to get green.
+- Run the suite with both the default compiler and clang, no new warnings.
+- Performance work must show before/after numbers from real runs, and say
+  whether the picture is unchanged (bit-identical where that was the claim).
+- A NaN or infinite pixel must never crash a render or spread in the output.
+- Comments say why, in plain language. READMEs are written for the user, not
+  for programmers.
+
+## What the owner cares about
+
+- Subtle, natural film behaviour over effects that look digital. Highlights
+  should read as unclipped film glow; nothing should look like a stock VFX
+  lens flare or a soft blob.
+- Things should have life: movement, shimmer, variation frame to frame.
+- Controls in real units with plain names (frames per second, frames,
+  percent of the frame), a reset where a group has many, presets for looks.
+- Show the result on their own footage, with a before/after or a comparison
+  against the reference they sent. Reference images are context for the
+  character of a look, not something to copy literally.
+- Resolve must stay responsive: memory and time per frame matter, especially
+  at 4K.
+
+## State at hand-over
+
+- EriksTV 1.7, FilmFlash 1.11, GateFlare 1.17. All tests pass on macOS and
+  Linux in CI. Almost nothing has been confirmed inside Resolve by anyone but
+  the owner; treat reports from Resolve as the ground truth.
+- EriksTV at 4K is slow in Resolve (reported as freezing). Known causes:
+  parking deep in a mosh rebuilds every step from Mosh Start; each step at
+  UHD costs about half a second in the test host. Not yet done: a Mosh
+  Resolution control (Full / Half / Quarter) so only the mosh runs reduced.
+- FilmFlash Hand Crank plays at about 11 fps on the owner's machine: every
+  frame is an in-between picture made by following motion between two
+  source frames.
+- Offered, not built: a "write log" option in each plugin.
