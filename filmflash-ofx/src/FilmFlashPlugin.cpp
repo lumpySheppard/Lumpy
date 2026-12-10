@@ -43,6 +43,8 @@ enum P {
     P_UNEVEN, P_ANGLE, P_LEAK, P_LEAKCOL, P_CEILING,
     P_SPEEDUP, P_MAXSPEED, P_BLUR, P_SHUTTER, P_MAXBLUR,
     P_DIAG, P_HANDLES, P_SPEEDCURVE, P_RAMP,
+    P_CRANK, P_CRANKRAND, P_CRANKTURN, P_CRANKWANDER, P_CRANKEXP, P_CRANKSPEED,
+    P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP,
     P_COUNT
 };
 enum PType { kDbl, kInt, kChoice, kRGB, kBool };
@@ -67,6 +69,8 @@ struct GDef {
     bool open;
 };
 const GDef kGroups[] = {{"grpSpeed", "Camera Speed", true},
+                        {"grpCrank", "Hand Crank", true},
+                        {"grpShift", "Timing Shift", true},
                         {"grpFilm", "Film", true},
                         {"grpCamera", "Camera & Light", false}};
 
@@ -76,9 +80,10 @@ const std::vector<PDef>& defs() {
          "Run-out: the end of this clip builds to the flash as the camera stops (put it on "
          "the outgoing clip). Run-up: the start of this clip comes out of the flash as the "
          "camera gets up to speed (put it on the incoming clip). Keyframe: set Flash (stops) "
-         "yourself.",
-         {1}, 0, 2, 0, 2,
-         {"Keyframe Flash (stops)", "Run-out at end of clip", "Run-up at start of clip"}},
+         "yourself. Off: no flash, for Hand Crank or Timing Shift on their own.",
+         {1}, 0, 3, 0, 3,
+         {"Keyframe Flash (stops)", "Run-out at end of clip", "Run-up at start of clip",
+          "Off (no flash)"}},
         {P_CUTFRAME, "cutFrame", kInt, kFilterOnly, nullptr, "Cut Frame",
          "The frame the flash peaks on: the last frame of the outgoing clip in your edit "
          "(run-out) or the first frame of the incoming one (run-up). Park there and press Set "
@@ -150,6 +155,63 @@ const std::vector<PDef>& defs() {
         {P_MAXBLUR, "maxBlur", kDbl, kFilterOnly, "grpSpeed", "Max Blur",
          "Cap on the blur, in frames of action. More costs render time.", {6}, 0, 32, 0, 12,
          {}},
+
+        {P_CRANK, "handCrank", kDbl, kFilterOnly, "grpCrank", "Hand Crank",
+         "A camera turned by hand never runs evenly. When the crank slows, the frame is "
+         "exposed for longer: it comes out brighter and more blurred, and the action in it "
+         "runs fast. When it hurries, darker, crisper and slow. This is how far the speed "
+         "swings from normal: 0 = off (a motor), 0.2 = a steady hand, 0.5 = a wild one. For "
+         "the crank alone, set Timing to Off.",
+         {0}, 0, 1, 0, 1, {}},
+        {P_CRANKRAND, "crankRandomness", kDbl, kFilterOnly, "grpCrank", "Randomness",
+         "0 = the same surge on every turn of the handle, like clockwork. 1 = no rhythm at "
+         "all, the speed just drifts. In between, a rhythm that wanders.",
+         {0.5}, 0, 1, 0, 1, {}},
+        {P_CRANKTURN, "crankTurn", kDbl, kFilterOnly, "grpCrank", "Turn Length (frames)",
+         "Frames per turn of the handle: the length of the regular surge. Real cameras took "
+         "8 frames a turn, two turns a second.",
+         {8}, 2, 240, 2, 48, {}},
+        {P_CRANKWANDER, "crankWander", kDbl, kFilterOnly, "grpCrank", "Wander (frames)",
+         "How slowly the random part drifts. Short = nervous, long = lazy swells. Long, "
+         "strong swells read further ahead and behind in the clip (a few frames of handles).",
+         {36}, 4, 480, 8, 120, {}},
+        {P_CRANKEXP, "crankExposure", kDbl, kFilterOnly, "grpCrank", "Exposure Change",
+         "How much the brightness follows the crank. 1 = as a real camera (half speed is one "
+         "stop over), 0 = none.",
+         {1}, 0, 3, 0, 2, {}},
+        {P_CRANKSPEED, "crankSpeed", kDbl, kFilterOnly, "grpCrank", "Speed Change",
+         "How much the action speeds up and slows down with the crank. 1 = as a real camera, "
+         "0 = the timing is left alone. The blur follows Motion Blur, Shutter Angle and Max "
+         "Blur under Camera Speed.",
+         {1}, 0, 2, 0, 1, {}},
+
+        {P_TSHIFT, "timingShift", kDbl, kBoth, "grpShift", "Timing Shift",
+         "The shutter out of step with the film: the film is still moving for part of each "
+         "exposure, so lights and bright edges streak up or down the frame. This is the "
+         "share of the exposure made while the film moves. 0 = off, 0.1 = a touch, 0.4 = "
+         "heavy.",
+         {0}, 0, 1, 0, 0.6, {}},
+        {P_TSLEN, "shiftLength", kDbl, kBoth, "grpShift", "Streak Length",
+         "How far the film travels in that time, as a percentage of the frame height.", {30}, 0,
+         100, 0, 100, {}},
+        {P_TSDIR, "shiftDirection", kChoice, kBoth, "grpShift", "Streak Direction",
+         "Which way the streaks run from the lights.", {0}, 0, 1, 0, 1, {"Up", "Down"}},
+        {P_TSHI, "shiftHighlights", kDbl, kBoth, "grpShift", "Highlight Heat",
+         "How much hotter than the rest the brightest parts of the picture count as, in "
+         "stops. Higher: lamps and windows throw long bright streaks. Lower: an even smear "
+         "of the whole picture.",
+         {5}, 0, 10, 1, 8, {}},
+        {P_TSJIT, "shiftJitter", kDbl, kBoth, "grpShift", "Jitter",
+         "Frame-to-frame randomness in the amount and length: the fault coming and going.",
+         {0.3}, 0, 1, 0, 1, {}},
+        {P_TSSHAKE, "shiftShake", kDbl, kBoth, "grpShift", "Shake",
+         "The frame jumping out of register, up and down, as a percentage of the frame "
+         "height. Works on its own too.",
+         {0}, 0, 20, 0, 5, {}},
+        {P_TSWRAP, "shiftWrap", kBool, kBoth, "grpShift", "Into Next Frame",
+         "On film a streak that leaves the top of one frame lands on the bottom of the next. "
+         "On: streaks carry on round the frame. Off: they stop at the edge.",
+         {1}, 0, 1, 0, 1, {}},
 
         {P_DIAG, "diagnostics", kBool, kBoth, nullptr, "Show Diagnostics",
          "Prints the speed-up timing on the picture: where the transition is, how far ahead / "
@@ -279,6 +341,28 @@ flash::Look lookFrom(const Values& v) {
     return lk;
 }
 
+uint64_t mix64(uint64_t x);
+
+bool shiftOn(const Values& v) { return v.v[P_TSHIFT][0] > 0.0 || v.v[P_TSSHAKE][0] > 0.0; }
+
+// The timing shift for one frame of a picture `height` pixels tall.
+void shiftFor(const Values& v, int frame, int height, flash::Look& lk) {
+    if (!shiftOn(v)) return;
+    auto rnd = [&](int which) {  // -1 .. 1, different for every frame
+        const uint64_t h = mix64(mix64(uint64_t(v.v[P_SEED][0]) + 7919u * uint64_t(which + 1)) ^
+                                 uint64_t(int64_t(frame) + (int64_t(1) << 41)));
+        return float(h >> 40) / 16777216.f * 2.f - 1.f;
+    };
+    const float jit = v.f(P_TSJIT);
+    lk.shiftAmount = std::min(std::max(v.f(P_TSHIFT) * (1.f + jit * rnd(0)), 0.f), 0.95f);
+    lk.shiftLength = std::max(0.f, v.f(P_TSLEN) / 100.f * float(height) * (1.f + 0.5f * jit * rnd(1)));
+    lk.shiftDirection = int(v.v[P_TSDIR][0]) == 0 ? +1 : -1;
+    lk.shiftHighlights = v.f(P_TSHI);
+    lk.shiftWrap = v.v[P_TSWRAP][0] != 0.0;
+    const float r = rnd(2);  // mostly small jumps, now and then a big one
+    lk.shiftRoll = int(std::lround(v.f(P_TSSHAKE) / 100.f * float(height) * r * std::fabs(r)));
+}
+
 uint64_t mix64(uint64_t x) {
     x += 0x9e3779b97f4a7c15ull;
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
@@ -303,11 +387,23 @@ struct Plan {
     bool haveRange = false;
     double regionLo = 0, regionHi = 0, speedLo = 0, speedHi = 0;
     double readMin = -1e18, readMax = 1e18;  // never read source frames outside this
+    bool between = false;       // make the in-between picture when sFrom falls between frames
+    double crankRate = 1.0;     // hand crank: the camera's speed at this frame, x normal
     bool identity(double t) const {
         return stops == 0.f && blur == 0.f && std::fabs(sFrom - t) < 1e-9 && std::fabs(sTo - t) < 1e-9 &&
                (toWeight == 0.f || toWeight == 1.f);
     }
 };
+
+flash::Crank crankFrom(const Values& v) {
+    flash::Crank c;
+    c.amount = v.f(P_CRANK);
+    c.randomness = v.f(P_CRANKRAND);
+    c.turn = v.f(P_CRANKTURN);
+    c.wander = v.f(P_CRANKWANDER);
+    c.seed = uint32_t(v.v[P_SEED][0]);
+    return c;
+}
 
 flash::Speed speedFrom(const Values& v) {
     flash::Speed sp;
@@ -417,8 +513,10 @@ Plan planFor(Instance* in, const Values& v, double t) {
             pl.toWeight = x * x * (3.f - 2.f * x);
         }
     } else {
-        pl.timing = std::min(std::max(int(v.v[P_TIMING][0]), 0), 2);
-        if (pl.timing == 0) {
+        pl.timing = std::min(std::max(int(v.v[P_TIMING][0]), 0), 3);
+        if (pl.timing == 3) {
+            // No flash.
+        } else if (pl.timing == 0) {
             float stops = v.f(P_FLASH);
             const float fl = v.f(P_FLICKER);
             if (fl > 0.f && stops > 0.f) {
@@ -522,6 +620,21 @@ Plan planFor(Instance* in, const Values& v, double t) {
                     pl.speedNow = float(1.0 + extra(frame) * scale);
                 }
             }
+        }
+        // Hand crank, on top of whatever the flash is doing. This frame was
+        // taken at real time tau with the crank at `rate` x normal speed: the
+        // shutter was open 1/rate as long (brighter, more blur), and the
+        // action has got to tau, not t.
+        const flash::Crank ck = crankFrom(v);
+        if (ck.amount > 0.f) {
+            const double tau = flash::crankTime(ck, t);
+            const double rate = flash::crankRate(ck, tau);
+            const float camStops = float(-std::log2(rate));
+            pl.crankRate = rate;
+            pl.sFrom += (tau - t) * v.f(P_CRANKSPEED);
+            pl.blur = flash::blurFrames(sp, pl.stops + camStops);
+            pl.stops += camStops * v.f(P_CRANKEXP);
+            pl.between = true;
         }
     }
     return pl;
@@ -742,7 +855,7 @@ OfxStatus isIdentity(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs,
     gProp->propGetDouble(inArgs, kOfxPropTime, 0, &t);
     const Values vals = readValues(in, t);
     Plan pl = planFor(in, vals, t);
-    if (!pl.identity(t) || vals.v[P_DIAG][0] != 0.0) return kOfxStatReplyDefault;
+    if (!pl.identity(t) || vals.v[P_DIAG][0] != 0.0 || shiftOn(vals)) return kOfxStatReplyDefault;
     const char* clip = !in->transition ? kOfxImageEffectSimpleSourceClipName
                        : pl.toWeight >= 1.f ? kOfxImageEffectTransitionSourceToClipName
                                             : kOfxImageEffectTransitionSourceFromClipName;
@@ -782,20 +895,26 @@ struct FetchStats {
     bool checked = false, sameAsNow = false;  // host returned frame t for another time?
 };
 
-bool gather(OfxImageClipHandle clip, double s, float width, double t, int encoding,
+bool gather(OfxImageClipHandle clip, double s, float width, double t, int encoding, bool between,
             flash::Image& out, OfxRectI& bounds, FetchStats* st = nullptr,
             double readMin = -1e18, double readMax = 1e18) {
-    std::vector<flash::Image> imgs;
-    std::vector<int> times;
     s = std::min(std::max(s, readMin), readMax);
+    if (std::fabs(s - std::round(s)) < 1e-3) s = std::round(s);
     // Every frame the exposure touches (a real exposure is continuous, so the
-    // motion between them is filled in: see flash::exposeMotion).
+    // motion between them is filled in: see flash::Exposure). They are handed
+    // over one at a time, so only two are ever held, however long the exposure.
     int k0 = int(std::floor(s + 0.5)), k1 = k0;
     if (width >= 1e-3f) {
         k0 = int(std::floor(s - width / 2.0));
         k1 = int(std::ceil(s + width / 2.0));
+    } else if (between) {
+        k0 = int(std::floor(s));
+        k1 = int(std::ceil(s));
     }
-    for (int k = k0; k <= k1; ++k) {
+    flash::Exposure ex(s, width, encoding, k1 - k0 + 1, between);
+    bool any = false;
+    int w0 = 0, h0 = 0;
+    for (int k = k0; k <= k1 && ex.needsMore(); ++k) {
         if (k < readMin || k > readMax) continue;
         flash::Image im;
         OfxRectI r;
@@ -805,21 +924,25 @@ bool gather(OfxImageClipHandle clip, double s, float width, double t, int encodi
         }
         if (!fetch(clip, k, im, r)) continue;
         if (st) ++st->got;
-        if (!imgs.empty() && (im.w != imgs[0].w || im.h != imgs[0].h)) continue;
-        if (imgs.empty()) bounds = r;
-        imgs.push_back(std::move(im));
-        times.push_back(k);
-    }
-    if (st && !imgs.empty() && st->firstTime != int(std::lround(t))) {
-        // Did the host really give us another moment, or just frame t again?
-        flash::Image now;
-        OfxRectI r;
-        if (fetch(clip, t, now, r) && now.px.size() == imgs[0].px.size()) {
-            st->checked = true;
-            st->sameAsNow = std::memcmp(now.px.data(), imgs[0].px.data(), now.px.size() * sizeof(float)) == 0;
+        if (any && (im.w != w0 || im.h != h0)) continue;
+        if (!any) {
+            bounds = r;
+            w0 = im.w;
+            h0 = im.h;
+            if (st && st->firstTime != int(std::lround(t))) {
+                // Did the host really give us another moment, or just frame t again?
+                flash::Image now;
+                OfxRectI rn;
+                if (fetch(clip, t, now, rn) && now.px.size() == im.px.size()) {
+                    st->checked = true;
+                    st->sameAsNow = std::memcmp(now.px.data(), im.px.data(), now.px.size() * sizeof(float)) == 0;
+                }
+            }
         }
+        any = true;
+        ex.add(std::move(im), k);
     }
-    if (imgs.empty()) {
+    if (!any) {
         // Couldn't get those frames: step back toward the current frame.
         for (int k = 1; k <= 3; ++k) {
             const int tt = int(std::lround(s + (t - s) * k / 4.0));
@@ -827,8 +950,7 @@ bool gather(OfxImageClipHandle clip, double s, float width, double t, int encodi
         }
         return fetch(clip, t, out, bounds);
     }
-    flash::exposeMotion(imgs, times, s, width, encoding, out);
-    return true;
+    return ex.finish(out);
 }
 
 // ---------------------------------------------------------------- diagnostics
@@ -926,16 +1048,17 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     const bool diag = v.v[P_DIAG][0] != 0.0;
     FetchStats sa, sb;
     if (!in->transition) {
-        haveA = gather(in->src, pl.sFrom, pl.blur, t, lk.encoding, a, ab, diag ? &sa : nullptr, pl.readMin,
-                       pl.readMax);
+        haveA = gather(in->src, pl.sFrom, pl.blur, t, lk.encoding, pl.between, a, ab, diag ? &sa : nullptr,
+                       pl.readMin, pl.readMax);
     } else {
-        if (pl.toWeight < 1.f) haveA = gather(in->from, pl.sFrom, pl.blur, t, lk.encoding, a, ab, diag ? &sa : nullptr);
-        if (pl.toWeight > 0.f) haveB = gather(in->to, pl.sTo, pl.blur, t, lk.encoding, b, bb, diag ? &sb : nullptr);
+        if (pl.toWeight < 1.f) haveA = gather(in->from, pl.sFrom, pl.blur, t, lk.encoding, false, a, ab, diag ? &sa : nullptr);
+        if (pl.toWeight > 0.f) haveB = gather(in->to, pl.sTo, pl.blur, t, lk.encoding, false, b, bb, diag ? &sb : nullptr);
     }
     if (!haveA && !haveB) return gFx->abort(effect) ? kOfxStatOK : kOfxStatFailed;
 
     const int width = haveA ? a.w : b.w;
     lk.halationRadius = v.f(P_HALSIZE) / 100.f * float(width);
+    shiftFor(v, int(std::lround(t)), haveA ? a.h : b.h, lk);
     if (haveA) flash::render(a, pl.stops, lk, a);
     if (haveB) flash::render(b, pl.stops, lk, b);
     const float wb = haveA && haveB ? pl.toWeight : (haveB ? 1.f : 0.f);
@@ -982,9 +1105,12 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             lines.push_back("SPEED-UP WANTS " + fmt("%.0f", pl.wantFrom) + " / " + fmt("%.0f", pl.wantTo) +
                             " HANDLE FR, SCALED X" + fmt("%.2f", pl.scaleFrom) + " / X" + fmt("%.2f", pl.scaleTo));
         } else {
-            static const char* const tm[] = {"KEYFRAME", "RUN-OUT AT END OF CLIP", "RUN-UP AT START OF CLIP"};
+            static const char* const tm[] = {"KEYFRAME", "RUN-OUT AT END OF CLIP", "RUN-UP AT START OF CLIP", "OFF"};
             lines.push_back(std::string("TIMING ") + tm[pl.timing] + "   BLUR " + fmt("%.2f", pl.blur) + " FR");
-            if (pl.timing) {
+            if (pl.between)
+                lines.push_back("HAND CRANK AT " + fmt("%.2f", pl.crankRate) + "X SPEED   READS " +
+                                fmt("%+.2f", pl.sFrom - t) + " FR");
+            if (pl.timing == 1 || pl.timing == 2) {
                 if (!pl.haveRange) {
                     lines.push_back("NO CLIP RANGE FROM HOST - CANNOT FIND THE CLIP END");
                 } else {
@@ -1040,7 +1166,7 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
 
 void setHost(OfxHost* host) { gHost = host; }
 
-OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, 1, 8, setHost, mainEntry};
+OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, kPluginId, 1, 9, setHost, mainEntry};
 
 }  // namespace
 

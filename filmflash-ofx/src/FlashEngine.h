@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -87,7 +88,22 @@ struct Look {
     float leakColour[3] = {1.f, 0.35f, 0.1f};
     float sceneCeiling = 6.f;  // scene-referred: stops above mid grey where it tops out
     int upSign = 1;            // +1 if image rows go bottom-up (OFX), -1 if top-down
+
+    // Timing shift: the shutter out of step with the film movement, so the
+    // film is still travelling for part of each exposure and bright things
+    // streak up or down the frame. All off at 0.
+    float shiftAmount = 0.f;      // share of the exposure made while the film moves, 0..1
+    float shiftLength = 0.f;      // how far it travels in that time, pixels
+    int shiftDirection = 1;       // +1 streaks run up the picture, -1 down
+    float shiftHighlights = 5.f;  // how hot the brightest parts count as, stops over the middle
+    bool shiftWrap = true;        // a streak leaving the frame lands on the next frame
+    int shiftRoll = 0;            // the whole frame out of register, pixels (+ = up)
 };
+
+// True if render() would change the picture at this exposure.
+inline bool changesPicture(float stops, const Look& lk) {
+    return stops != 0.f || (lk.shiftAmount > 0.f && lk.shiftLength >= 1.f) || lk.shiftRoll != 0;
+}
 
 // Runs fn(i) for i in [0, n) across hardware threads.
 void parallelFor(int n, const std::function<void(int)>& fn);
@@ -124,6 +140,32 @@ float speedFactor(const Speed& s, float stops);
 // Extra exposure window in source frames, beyond the shot's own blur.
 float blurFrames(const Speed& s, float stops);
 
+// A hand-cranked camera. The operator turns a handle, and the handle never
+// turns evenly: it surges once a turn with the push and pull of the arm, and
+// drifts as the hand tires or hurries. A frame taken while the crank is slow
+// sat behind the open shutter for longer, so it is brighter and more blurred;
+// and since the film is shown at a steady rate, the action in it runs fast.
+//
+// The crank's angle is theta(tau) = tau + e(tau), counted in frames against
+// real time tau (also in frames): frame n is taken at the tau where
+// theta(tau) = n. e is a sum of sines, so it never strays far (the clip keeps
+// its length and only a few frames of handles are needed), every frame can be
+// worked out on its own, and the crank's rate, 1 + e'(tau), swings evenly
+// about normal speed.
+struct Crank {
+    float amount = 0.f;      // how far the rate swings from normal, 0 = a motor
+    float randomness = 0.5f; // 0 = the same surge every turn, 1 = all drift
+    float turn = 8.f;        // frames per turn of the handle
+    float wander = 36.f;     // frames over which the drift changes
+    uint32_t seed = 1;
+};
+// The crank's rate at real time tau, as a multiple of normal speed (always > 0).
+double crankRate(const Crank& c, double tau);
+// The real time at which frame n is taken. Within crankReach() of n.
+double crankTime(const Crank& c, double n);
+// The furthest crankTime() ever gets from n, in frames.
+double crankReach(const Crank& c);
+
 // Source frames to average for a frame centred at source time `t` with an
 // exposure window `width` frames wide (box filter over whole frames).
 std::vector<std::pair<int, float>> blurTaps(double t, float width);
@@ -136,6 +178,24 @@ std::vector<std::pair<int, float>> blurTaps(double t, float width);
 // space (their contents are destroyed).
 void exposeMotion(std::vector<Image>& frames, const std::vector<int>& times, double t, float width,
                   int encoding, Image& out);
+
+// The same exposure, built up one frame at a time so that only two frames
+// and the result are ever in memory, however long the exposure. Feed it the
+// frames in time order, then finish().
+class Exposure {
+public:
+    // `frameCount`: about how many frames will be added (sets how finely each
+    // gap is filled in). `interpolate`: with no width to speak of, make the
+    // in-between picture at `t` instead of taking the nearest frame.
+    Exposure(double t, float width, int encoding, int frameCount, bool interpolate);
+    ~Exposure();
+    void add(Image&& frame, int time);  // a frame of another size is ignored
+    bool needsMore() const;             // false once frames past the exposure can't matter
+    bool finish(Image& out);            // false if no frame was added
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d;
+};
 
 // Weighted average of frames in linear light. Weights should sum to 1.
 void blendFrames(const std::vector<const Image*>& frames, const std::vector<float>& weights,

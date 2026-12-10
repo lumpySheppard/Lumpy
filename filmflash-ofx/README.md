@@ -1,7 +1,11 @@
 # FilmFlash (OpenFX transition for DaVinci Resolve)
 
 The exposure flash of a film camera running down to a stop and back up to
-speed, as a transition you drop on a cut. It also works as a plain effect.
+speed, as a transition you drop on a cut. It also works as a plain effect,
+which adds two more camera faults: a **hand crank** (uneven speed: the
+slower the crank, the brighter, faster and more blurred the picture) and a
+**timing shift** (the shutter out of step with the film, so lights streak
+up or down the frame).
 
 ## What it imitates
 
@@ -117,7 +121,7 @@ Resolve only gives transitions the current frame.
 | Run-out Shape | 1 = a motor slowing evenly (creeps up, then shoots off). Higher holds off longer, then rushes |
 | Run-up Shape | Higher = the camera gets back up to speed faster, so the flash clears sooner |
 | Cut Softness | Transition only: 0 = a hard cut at the peak. Higher = a short dissolve across it |
-| Timing | Effect only: Run-out at end of clip / Run-up at start of clip / Keyframe |
+| Timing | Effect only: Run-out at end of clip / Run-up at start of clip / Keyframe / Off (no flash: for Hand Crank or Timing Shift on their own) |
 | Cut Frame / Set Cut Here | Effect only: the frame the flash peaks on, i.e. the outgoing clip's last frame in the edit, or the incoming clip's first. -1 = the end / start of the whole source clip |
 | Length (frames) | Effect only: how many frames the run-out or run-up takes |
 | Flash (stops) | Effect only, with Timing = Keyframe: the flash amount to keyframe |
@@ -167,6 +171,66 @@ the two halves of it):
 Both only add to what the footage already has. With no flash, there's no
 extra speed and no extra blur.
 
+**Hand Crank** (effect only)
+
+A camera turned by hand never runs evenly. The handle surges once a turn
+with the push and pull of the arm, and drifts as the hand tires or
+hurries. Each frame shows what that does:
+
+- **Crank slow**: the shutter is open longer. The frame is brighter (half
+  speed = one stop over) and more blurred, and because fewer frames were
+  taken, the action in it runs fast.
+- **Crank fast**: darker, crisper, and the action runs slow.
+
+For the crank on its own, set **Timing** to **Off**. It also works on top
+of a run-out or run-up.
+
+| Control | What it does |
+| --- | --- |
+| Hand Crank | How far the speed swings from normal. 0 = off (a motor), 0.2 = a steady hand, 0.5 = a wild one. The camera never drops below a fifth of normal speed |
+| Randomness | 0 = the same surge every turn, like clockwork. 1 = no rhythm, the speed just drifts. In between, a rhythm that wanders |
+| Turn Length (frames) | Frames per turn of the handle: the length of the regular surge. Real cameras took 8 frames a turn |
+| Wander (frames) | How slowly the random part drifts. Short = nervous, long = lazy swells |
+| Exposure Change | How much the brightness follows the crank. 1 = as a real camera, 0 = none |
+| Speed Change | How much the action speeds up and slows with the crank. 1 = as a real camera, 0 = timing left alone |
+| Seed | (top of the panel) changes the pattern |
+
+The blur is the same continuous motion blur the flash uses, and follows
+**Motion Blur**, **Shutter Angle** and **Max Blur** under Camera Speed.
+
+The clip keeps its length: the crank runs ahead and falls behind, but
+averages normal speed, so it only ever reads a few frames either side of
+the current one (under 2 at the default settings, up to about 5 at the
+strongest with the default Wander; longer Wander reads further). At the
+very start or end of a clip with no handles, it uses the frames there are.
+
+Frames taken between two source frames are made by following the motion
+from one to the other, the same way the blur is. That costs about as much
+as one frame of blur on every frame of the clip.
+
+**Timing Shift** (effect and transition)
+
+On a film camera the shutter is closed while the film moves to the next
+frame. Put the two out of step (ARRI sold a box to do it on purpose) and
+the film is still moving for part of each exposure. Most of the exposure
+is sharp; the rest is drawn out along the film's travel. The moving film
+passes each spot quickly, so only bright things leave a mark: lamps,
+windows and hot edges throw streaks straight up or down the frame.
+
+| Control | What it does |
+| --- | --- |
+| Timing Shift | The share of each exposure made while the film moves. 0 = off, 0.1 = a touch, 0.4 = heavy. Keyframe it to bring the fault in and out |
+| Streak Length | How far the film travels in that time, as a percentage of the frame height |
+| Streak Direction | Up or Down |
+| Highlight Heat | How much hotter than the rest the brightest parts count as, in stops. Rec.709 footage has its highlights clipped, so this is what makes a lamp throw a long streak. Lower it for an even smear of the whole picture |
+| Jitter | Frame-to-frame randomness in the amount and length: the fault coming and going |
+| Shake | The whole frame jumping out of register, up and down, as a percentage of the frame height. Works with Timing Shift at 0 too |
+| Into Next Frame | On film, a streak that leaves the top of one frame lands on the bottom of the next. On: streaks carry on round the frame. Off: they stop at the edge |
+
+The streak is made on the exposure, before the film's shoulder, so it
+blooms and rolls off like the rest of the picture and builds with the
+flash. It looks best with Exposure set to Film Negative.
+
 **Film**
 
 | Control | What it does |
@@ -208,6 +272,20 @@ sets where the shoulder tops out on scene-referred encodings.
 | Edge Leak / Leak Colour | Light leaking in on that side |
 
 Every control except Input Encoding and Seed can be keyframed.
+
+## Memory and speed
+
+- A frame the plugin doesn't change (outside the flash, with Hand Crank and
+  Timing Shift off) is passed straight through: no memory, no time.
+- A flash frame is worked on in place: the plugin holds one copy of the
+  frame (33 MB at 1080p, 133 MB at UHD) and nothing else full-size (two
+  copies during a soft cut in the transition).
+- Motion blur and the hand crank read several source frames, but only two
+  are held at once, plus the result, however long the exposure. Before 1.9
+  every frame of the exposure was held at once: up to 8 at Max Blur 6.
+- The encoding curves are read from tables instead of worked out per
+  pixel, which takes about 40% off the time a flash frame costs.
+- Nothing is kept between frames.
 
 ## Build
 

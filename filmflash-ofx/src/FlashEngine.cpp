@@ -92,14 +92,139 @@ inline uint64_t mix64(uint64_t x) {
 
 }  // namespace
 
+// ------------------------------------------------------------ fast curves
+//
+// The encodings' curves are powers and logs, and a frame is six million of
+// them each way. A table of the curve, read with a straight line between
+// entries, is several times quicker and agrees with the formula to better
+// than a tenth of a 10-bit code value. Values outside 0..1 (and encodings
+// whose curve is the identity) go through the formula.
+namespace {
+
+const int kCurveN = 4096;
+struct Curve {
+    bool fastDecode = false, fastEncode = false;
+    std::vector<float> dec;  // decode(i / N)
+    std::vector<float> enc;  // encode((i / N)^2): square-root spacing, finer near black
+};
+
+const Curve& curveFor(int encoding) {
+    static Curve curves[kEncodingCount];
+    static std::once_flag once[kEncodingCount];
+    const int e = std::min(std::max(encoding, 0), int(kEncodingCount) - 1);
+    std::call_once(once[e], [e] {
+        Curve& c = curves[e];
+        if (e == kLinearDisplay || e == kLinearScene) return;
+        c.dec.resize(size_t(kCurveN) + 1);
+        for (int i = 0; i <= kCurveN; ++i) c.dec[size_t(i)] = decode(float(i) / kCurveN, e);
+        c.fastDecode = true;
+        if (!isSceneReferred(e)) {  // display curves: linear 0..1 covers the picture
+            c.enc.resize(size_t(kCurveN) + 1);
+            for (int i = 0; i <= kCurveN; ++i) {
+                const float u = float(i) / kCurveN;
+                c.enc[size_t(i)] = encode(u * u, e);
+            }
+            c.fastEncode = true;
+        }
+    });
+    return curves[e];
+}
+
+inline float dec(const Curve& c, float v, int encoding) {
+    if (!c.fastDecode || !(v >= 0.f && v <= 1.f)) return decode(v, encoding);
+    const float f = v * kCurveN;
+    const int i = std::min(int(f), kCurveN - 1);
+    return c.dec[size_t(i)] + (c.dec[size_t(i) + 1] - c.dec[size_t(i)]) * (f - float(i));
+}
+
+inline float enc(const Curve& c, float l, int encoding) {
+    if (!c.fastEncode || !(l >= 0.f && l <= 1.f)) return encode(l, encoding);
+    const float f = std::sqrt(l) * kCurveN;
+    const int i = std::min(int(f), kCurveN - 1);
+    return c.enc[size_t(i)] + (c.enc[size_t(i) + 1] - c.enc[size_t(i)]) * (f - float(i));
+}
+
+// Timing shift, on the exposure (the RGB of `im`, alpha untouched). For a
+// share `amount` of the time the shutter is open the film is still coming to
+// rest, so that share of the light is drawn out along the film's travel:
+// `length` pixels, most of it near where the film stops, fading with
+// distance. The rest of the exposure is sharp. Only bright things leave a
+// streak you can see, because the moving film passes each spot quickly.
+// `dir` = +1 streaks toward higher rows. `roll` moves the whole frame.
+void timingShift(Image& im, float amount, int length, int dir, float cap, bool wrap, int roll) {
+    const int w = im.w, h = im.h;
+    const int L = std::min(std::max(length, 0), h);
+    const float f = L >= 1 ? std::min(std::max(amount, 0.f), 1.f) : 0.f;
+    roll = ((roll % h) + h) % h;
+    if (f <= 0.f && roll == 0) return;
+    const double r = L >= 1 ? std::exp(-2.5 / L) : 0.0;        // fades to 8% at full length
+    const double rTail = L >= 1 ? std::pow(r, L + 1) : 0.0;
+    const double norm = L >= 1 ? r * (1.0 - std::pow(r, L)) / (1.0 - r) : 1.0;
+    const float gain = f / float(norm);
+    const int B = 16;  // columns at a time, so the rows are read in runs
+    parallelFor((w + B - 1) / B, [&](int blk) {
+        const int x0 = blk * B, nb = std::min(B, w - x0) * 3;
+        std::vector<float> col(size_t(h) * nb);  // this block as it was (after the roll)
+        std::vector<double> acc(static_cast<size_t>(nb), 0.0);
+        for (int y = 0; y < h; ++y) {
+            const float* s = im.row(((y - roll) % h + h) % h) + size_t(x0) * 4;
+            float* c = col.data() + size_t(y) * nb;
+            for (int k = 0, q = 0; k < nb; k += 3, q += 4) {
+                c[k] = s[q];
+                c[k + 1] = s[q + 1];
+                c[k + 2] = s[q + 2];
+            }
+        }
+        // Walk along the film's travel: i counts rows in that direction.
+        auto rowOf = [&](int i) { return dir > 0 ? i : h - 1 - i; };
+        auto src = [&](int i, int k) -> float {  // the light at step i that can streak
+            if (i < 0 || i >= h) {
+                if (!wrap) return 0.f;
+                i = ((i % h) + h) % h;
+            }
+            return std::min(std::max(col[size_t(rowOf(i)) * nb + k], 0.f), cap);
+        };
+        if (f > 0.f)
+            for (int k = 0; k < nb; ++k) {
+                double a = 0.0, rd = r;
+                for (int d = 1; d <= L; ++d, rd *= r) a += rd * src(-d, k);
+                acc[size_t(k)] = a;
+            }
+        for (int i = 0; i < h; ++i) {
+            const int y = rowOf(i);
+            float* o = im.row(y) + size_t(x0) * 4;
+            const float* c = col.data() + size_t(y) * nb;
+            for (int k = 0; k < nb; ++k) {
+                const int q = (k / 3) * 4 + k % 3;
+                if (f <= 0.f) {
+                    o[q] = c[k];
+                    continue;
+                }
+                o[q] = (1.f - f) * c[k] + gain * float(acc[size_t(k)]);
+                acc[size_t(k)] = std::max(0.0, r * (acc[size_t(k)] + src(i, k)) - rTail * src(i - L, k));
+            }
+        }
+        if (roll)  // alpha moves with the picture
+            for (int x = x0; x < x0 + nb / 3; ++x) {
+                for (int y = 0; y < h; ++y) col[size_t(y)] = im.row(y)[size_t(x) * 4 + 3];
+                for (int y = 0; y < h; ++y) im.row(y)[size_t(x) * 4 + 3] = col[size_t(((y - roll) % h + h) % h)];
+            }
+    });
+}
+
+}  // namespace
+
 void render(const Image& in, float stops, const Look& lk, Image& out) {
-    if (&out != &in && (out.w != in.w || out.h != in.h)) out = Image(in.w, in.h);
-    if (in.empty()) return;
-    if (stops == 0.f) {
-        if (&out != &in) out.px = in.px;
+    if (in.empty()) {
+        if (&out != &in) out = Image(in.w, in.h);
         return;
     }
-    const int w = in.w, h = in.h;
+    // The work is done in `out`: its RGB holds the exposure between passes,
+    // so no second full-size picture is needed.
+    if (&out != &in) out = in;
+    if (!changesPicture(stops, lk)) return;
+    const int w = out.w, h = out.h;
+    const Curve& cv = curveFor(lk.encoding);
     const bool scene = isSceneReferred(lk.encoding);
     const float W = 0.18f * std::exp2(lk.sceneCeiling);
     // How "on" the flash's side effects are: 0 at no flash, -> 1 as it builds.
@@ -110,53 +235,95 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
     const float bias[3] = {0.12f * lk.colourShift, 0.f, -0.2f * lk.colourShift};
     const float ang = lk.angle * 3.14159265f / 180.f;
     const float dirx = -std::cos(ang), diry = std::sin(ang);  // toward the bright side
+    const bool shift = (lk.shiftAmount > 0.f && lk.shiftLength >= 1.f) || lk.shiftRoll != 0;
 
-    const bool screenAdd = lk.exposureMode == kGamma && !scene;
-    // Pass 1: exposure + fog + leak in odds space.
-    std::vector<float> O(size_t(w) * h * 3), O0(scene ? size_t(w) * h * 3 : 0);
-    parallelFor(h, [&](int y) {
-        const float* s = in.row(y);
+    // Exposure as a multiplier, per channel: the flash, times the unevenness
+    // across the frame (d = -1 .. 1), which comes from a small table.
+    const float uneven = lk.unevenness * kE;
+    float gainBase[3];
+    for (int c = 0; c < 3; ++c) gainBase[c] = std::exp2(lk.response * stops * (1.f + bias[c]));
+    const int kD = 1024;
+    std::vector<float> gainD;
+    if (uneven != 0.f) {
+        gainD.resize(size_t(kD + 1) * 3);
+        for (int i = 0; i <= kD; ++i)
+            for (int c = 0; c < 3; ++c)
+                gainD[size_t(i) * 3 + c] = std::exp2(lk.response * uneven * (1.f + bias[c]) * (float(i) / kD * 2.f - 1.f));
+    }
+    // (Gamma mode bends the encoded value itself, so it needs the stops.)
+    const bool gammaMode = lk.exposureMode == kGamma;
+    const bool film = lk.exposureMode == kFilmNegative;
+    const bool screenAdd = gammaMode && !scene;
+    // Scene-referred film: the last pass needs each pixel's exposure before
+    // the flash. Without a timing shift it can be worked back out; a shift
+    // mixes pixels, so then it is kept.
+    std::vector<float> O0(scene && film && shift ? size_t(w) * h * 3 : 0);
+
+    auto geometry = [&](int x, int y, float& d, float& leakW) {
         const float vy = lk.upSign > 0 ? ((y + 0.5f) / h - 0.5f) * 2.f : (0.5f - (y + 0.5f) / h) * 2.f;
-        for (int x = 0; x < w; ++x) {
-            const float vx = ((x + 0.5f) / w - 0.5f) * 2.f;
-            const float d = std::min(std::max(vx * dirx + vy * diry, -1.f), 1.f);
-            const float e = stops + lk.unevenness * d * kE;
-            const float leakW = leakAmt > 0.f ? smoothstep(0.25f, 1.05f, d) : 0.f;
+        const float vx = ((x + 0.5f) / w - 0.5f) * 2.f;
+        d = std::min(std::max(vx * dirx + vy * diry, -1.f), 1.f);
+        leakW = leakAmt > 0.f ? smoothstep(0.25f, 1.05f, d) : 0.f;
+    };
+    auto gainAt = [&](float d, float g[3]) {
+        if (gainD.empty()) {
+            g[0] = gainBase[0]; g[1] = gainBase[1]; g[2] = gainBase[2];
+            return;
+        }
+        const float fi = (d + 1.f) * 0.5f * kD;
+        const int i = std::min(int(fi), kD - 1);
+        const float t = fi - float(i);
+        for (int c = 0; c < 3; ++c) {
+            const float a = gainD[size_t(i) * 3 + c], b = gainD[size_t(i) * 3 + 3 + c];
+            g[c] = gainBase[c] * (a + (b - a) * t);
+        }
+    };
+
+    // Pass 1: exposure + fog + leak in odds space, into the picture's RGB.
+    parallelFor(h, [&](int y) {
+        float* p = out.row(y);
+        for (int x = 0; x < w; ++x, p += 4) {
+            float d, leakW, g[3];
+            geometry(x, y, d, leakW);
+            gainAt(d, g);
             for (int c = 0; c < 3; ++c) {
-                const float ec = lk.response * e * (1.f + bias[c]);
                 float o;
-                if (lk.exposureMode == kFilmNegative) {
-                    const float l = decode(s[x * 4 + c], lk.encoding);
+                if (film) {
+                    const float l = dec(cv, p[c], lk.encoding);
                     if (scene) {
                         o = std::max(l, 0.f) / W;
-                        O0[(size_t(y) * w + x) * 3 + c] = o;
+                        if (!O0.empty()) O0[(size_t(y) * w + x) * 3 + c] = o;
                     } else {
                         float t = std::min(std::max(l, 0.f), 0.99995f);
                         o = t / (1.f - t);
                     }
-                    o *= std::exp2(ec);
+                    o *= g[c];
                 } else if (lk.exposureMode == kGain) {
                     // Straight stops in linear light (unit = scene white W, or display 1).
-                    o = decode(s[x * 4 + c], lk.encoding) / (scene ? W : 1.f) * std::exp2(ec);
+                    o = dec(cv, p[c], lk.encoding) / (scene ? W : 1.f) * g[c];
                 } else {
                     // Gamma on the encoded value: 1 stop ~ a gamma of 2^-0.35.
-                    float v = std::max(s[x * 4 + c], 0.f);
+                    const float ec = lk.response * (stops + uneven * d) * (1.f + bias[c]);
+                    float v = std::max(p[c], 0.f);
                     o = decode(std::pow(v, std::exp2(-0.35f * ec)), lk.encoding) / (scene ? W : 1.f);
                 }
                 const float add = fogAmt * lk.fogColour[c] + leakAmt * leakW * lk.leakColour[c];
                 // Gamma on a display encoding keeps whites put: screen the light in.
-                o = screenAdd ? 1.f - (1.f - std::min(o, 1.f)) * (1.f - std::min(add, 1.f)) : o + add;
-                O[(size_t(y) * w + x) * 3 + c] = o;
+                p[c] = screenAdd ? 1.f - (1.f - std::min(o, 1.f)) * (1.f - std::min(add, 1.f)) : o + add;
             }
         }
     });
+
+    if (shift)
+        timingShift(out, lk.shiftAmount, int(std::lround(lk.shiftLength)), lk.shiftDirection * lk.upSign,
+                    std::exp2(lk.shiftHighlights), lk.shiftWrap, lk.shiftRoll * lk.upSign);
 
     // Pass 2: halation. Bright areas (past the middle of the curve) bloom
     // through the base and come back mostly in the red layer.
     std::vector<float> halo;
     int hs = 4, hw = 0, hh = 0;
     // Film: past the middle of the curve (odds 1). Linear modes: half of white.
-    const float halThreshold = lk.exposureMode == kFilmNegative ? 1.f : 0.5f;
+    const float halThreshold = film ? 1.f : 0.5f;
     if (lk.halation > 0.f && kE > 0.f && lk.halationRadius > 0.f) {
         hw = (w + hs - 1) / hs;
         hh = (h + hs - 1) / hs;
@@ -167,7 +334,7 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
                 int n = 0;
                 for (int y = by * hs; y < std::min(h, by * hs + hs); ++y)
                     for (int x = bx * hs; x < std::min(w, bx * hs + hs); ++x, ++n) {
-                        const float* o = &O[(size_t(y) * w + x) * 3];
+                        const float* o = out.row(y) + size_t(x) * 4;
                         float lum = 0.2126f * o[0] + 0.7152f * o[1] + 0.0722f * o[2];
                         acc += std::min(std::max(lum - halThreshold, 0.f), 40.f);
                     }
@@ -180,11 +347,7 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
     const float halAmt = lk.halation * 0.3f * kE;
 
     // Pass 3: back through the curve, toward the highlight colour, re-encode.
-    out.w = w;
-    out.h = h;
-    out.px.resize(size_t(w) * h * 4);
     parallelFor(h, [&](int y) {
-        const float* s = in.row(y);
         float* dst = out.row(y);
         float hy = (y + 0.5f) / hs - 0.5f;
         for (int x = 0; x < w; ++x) {
@@ -200,14 +363,19 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
                 float c = halo[size_t(y1) * hw + x0], d = halo[size_t(y1) * hw + x1];
                 hv = (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * ty;
             }
-            const float alpha = s[x * 4 + 3];
+            float g[3] = {1.f, 1.f, 1.f}, d0 = 0.f, leakW = 0.f;
+            const bool needO0 = scene && film;
+            if (needO0 && O0.empty()) {
+                geometry(x, y, d0, leakW);
+                gainAt(d0, g);
+            }
             for (int c = 0; c < 3; ++c) {
+                const float oc = dst[x * 4 + c];
                 const float hadd = halAmt * hv * halCol[c];
-                float o = screenAdd ? 1.f - (1.f - O[(size_t(y) * w + x) * 3 + c]) * (1.f - std::min(hadd, 1.f))
-                                    : O[(size_t(y) * w + x) * 3 + c] + hadd;
-                if (lk.exposureMode != kFilmNegative) {
+                float o = screenAdd ? 1.f - (1.f - oc) * (1.f - std::min(hadd, 1.f)) : oc + hadd;
+                if (!film) {
                     // No shoulder: linear light out, as far as the stops go.
-                    dst[x * 4 + c] = encode(o * (scene ? W : 1.f), lk.encoding);
+                    dst[x * 4 + c] = enc(cv, o * (scene ? W : 1.f), lk.encoding);
                     continue;
                 }
                 o = std::max(o, 0.f);
@@ -216,14 +384,21 @@ void render(const Image& in, float stops, const Look& lk, Image& out) {
                 float tint = 1.f - kE * t * t * (1.f - lk.highlightColour[c]);
                 float l;
                 if (scene) {
-                    float o0 = O0[(size_t(y) * w + x) * 3 + c];
+                    // The exposure before the flash: kept, or worked back out
+                    // of what pass 1 made of it.
+                    float o0;
+                    if (!O0.empty()) {
+                        o0 = O0[(size_t(y) * w + x) * 3 + c];
+                    } else {
+                        const float add = fogAmt * lk.fogColour[c] + leakAmt * leakW * lk.leakColour[c];
+                        o0 = std::max((oc - add) / g[c], 0.f);
+                    }
                     l = W * (1.f + o0) * t * tint;  // equals the input when nothing changed
                 } else {
                     l = t * tint;
                 }
-                dst[x * 4 + c] = encode(l, lk.encoding);
+                dst[x * 4 + c] = enc(cv, l, lk.encoding);
             }
-            dst[x * 4 + 3] = alpha;
         }
     });
 }
@@ -368,15 +543,24 @@ Gray halve(const Gray& a) {
 // field is median-filtered and smoothed at each level.
 const int kNode = 4, kHalfBlock = 5;
 
-Flow estimateFlow(const Image& A, const Image& B) {
-    const int shrinkBy = std::max(1, int(std::lround(std::max(A.w, A.h) / 480.0)));
-    std::vector<Gray> pa, pb;
-    pa.push_back(shrink(A, shrinkBy));
-    pb.push_back(shrink(B, shrinkBy));
-    while (pa.size() < 4 && std::min(pa.back().w, pa.back().h) >= 48) {
-        pa.push_back(halve(pa.back()));
-        pb.push_back(halve(pb.back()));
-    }
+// A frame's small grey pictures, finest first. A fraction of the frame's size.
+struct Pyramid {
+    int shrinkBy = 1;
+    std::vector<Gray> lv;
+};
+
+Pyramid pyramidOf(const Image& im) {
+    Pyramid p;
+    p.shrinkBy = std::max(1, int(std::lround(std::max(im.w, im.h) / 480.0)));
+    p.lv.push_back(shrink(im, p.shrinkBy));
+    while (p.lv.size() < 4 && std::min(p.lv.back().w, p.lv.back().h) >= 48) p.lv.push_back(halve(p.lv.back()));
+    return p;
+}
+
+Flow estimateFlow(const Pyramid& A, const Pyramid& B) {
+    const int shrinkBy = A.shrinkBy;
+    const std::vector<Gray>& pa = A.lv;
+    const std::vector<Gray>& pb = B.lv;
     std::vector<float> vx, vy;  // vectors at the level being worked on, in its pixels
     int gw = 0, gh = 0;
     for (int lv = int(pa.size()) - 1; lv >= 0; --lv) {
@@ -414,9 +598,23 @@ Flow estimateFlow(const Image& A, const Image& B) {
                     for (int dx = -range; dx <= range; ++dx) {
                         const int ux = bx + dx, uy = by + dy;
                         float sad = 0.f;
-                        for (int j = -kHalfBlock; j <= kHalfBlock && sad < best; ++j)
-                            for (int i = -kHalfBlock; i <= kHalfBlock; ++i)
-                                sad += std::fabs(a.at(cx + i, cy + j) - b.at(cx + i + ux, cy + j + uy));
+                        // (Blocks wholly inside both pictures skip the edge checks.)
+                        const bool inside = cx - kHalfBlock >= 0 && cy - kHalfBlock >= 0 && cx + kHalfBlock < a.w &&
+                                            cy + kHalfBlock < a.h && cx + ux - kHalfBlock >= 0 &&
+                                            cy + uy - kHalfBlock >= 0 && cx + ux + kHalfBlock < b.w &&
+                                            cy + uy + kHalfBlock < b.h;
+                        for (int j = -kHalfBlock; j <= kHalfBlock && sad < best; ++j) {
+                            if (inside) {
+                                const float* ra = a.v.data() + size_t(cy + j) * a.w + cx - kHalfBlock;
+                                const float* rb = b.v.data() + size_t(cy + j + uy) * b.w + cx + ux - kHalfBlock;
+                                float row = 0.f;
+                                for (int i = 0; i <= 2 * kHalfBlock; ++i) row += std::fabs(ra[i] - rb[i]);
+                                sad += row;
+                            } else {
+                                for (int i = -kHalfBlock; i <= kHalfBlock; ++i)
+                                    sad += std::fabs(a.at(cx + i, cy + j) - b.at(cx + i + ux, cy + j + uy));
+                            }
+                        }
                         // Prefer the expected motion when the picture can't tell.
                         sad += 0.012f * float((2 * kHalfBlock + 1) * (2 * kHalfBlock + 1)) *
                                std::sqrt(float(dx * dx + dy * dy));
@@ -501,105 +699,252 @@ inline void sampleRGBA(const Image& im, float x, float y, float* o) {
 
 }  // namespace
 
-void exposeMotion(std::vector<Image>& frames, const std::vector<int>& times, double t, float width,
-                  int encoding, Image& out) {
-    if (frames.empty()) return;
-    const size_t n = frames.size();
-    auto nearest = [&] {
-        size_t best = 0;
-        for (size_t i = 1; i < n; ++i)
-            if (std::fabs(times[i] - t) < std::fabs(times[best] - t)) best = i;
-        return best;
-    };
-    // The exposure, limited to the frames there are.
-    const double a = std::min(std::max(t - width / 2.0, double(times.front())), double(times.back()));
-    const double b = std::min(std::max(t + width / 2.0, double(times.front())), double(times.back()));
-    if (n == 1 || b - a < 1e-3) {
-        out = std::move(frames[nearest()]);
-        return;
-    }
-    // The stretch of each gap between frames that the exposure covers.
-    struct Span {
-        size_t i;        // frames[i] -> frames[i + 1]
-        float lo, hi;    // part of the gap, 0..1
-        float share;     // of the whole exposure
-        Flow flow;
-        int samples = 1;
-    };
-    std::vector<Span> spans;
-    for (size_t i = 0; i + 1 < n; ++i) {
-        const double t0 = times[i], t1 = times[i + 1];
-        const double lo = std::max(a, t0), hi = std::min(b, t1);
-        if (hi - lo <= 1e-6 || frames[i].w != frames[i + 1].w || frames[i].h != frames[i + 1].h) continue;
-        Span sp;
-        sp.i = i;
-        sp.lo = float((lo - t0) / (t1 - t0));
-        sp.hi = float((hi - t0) / (t1 - t0));
-        sp.share = float((hi - lo) / (b - a));
-        spans.push_back(std::move(sp));
-    }
-    if (spans.empty()) {
-        out = std::move(frames[nearest()]);
-        return;
-    }
-    // Motion first (on the pictures as they are), then to linear light.
-    for (Span& sp : spans) sp.flow = estimateFlow(frames[sp.i], frames[sp.i + 1]);
-    for (Image& f : frames)
+// ------------------------------------------------------------ Exposure
+
+struct Exposure::Impl {
+    double t = 0;
+    float width = 0;
+    int encoding = 0;
+    int mostSamples = 24;  // in-between positions per gap, at most
+    bool point = false;    // no width: one in-between picture at t
+    bool nearestOnly = false;
+    double a = 0, b = 0;   // the exposure, in source time
+    bool first = true, done = false;
+    int w = 0, h = 0;
+    Image prev;            // the last frame added (linear light once it has been used)
+    int prevTime = 0;
+    bool prevLinear = false;
+    Pyramid prevPyr;
+    Image res;             // light gathered so far, linear
+    double total = 0;      // ... over this much of the exposure
+    Image early;           // the answer, when one frame settles it
+
+    void toLinear(Image& f) {
+        const Curve& cv = curveFor(encoding);
         parallelFor(f.h, [&](int y) {
             float* p = f.row(y);
             for (int x = 0; x < f.w * 4; x += 4)
-                for (int c = 0; c < 3; ++c) p[x + c] = decode(p[x + c], encoding);
+                for (int c = 0; c < 3; ++c) p[x + c] = dec(cv, p[x + c], encoding);
         });
-    // Enough in-between positions that neighbouring ones are about a pixel and
-    // a half apart, within reason.
-    int total = 0;
-    for (Span& sp : spans) {
-        sp.samples = std::min(std::max(int(std::ceil(sp.flow.maxMove * (sp.hi - sp.lo) / 1.5f)), 1), 24);
-        total += sp.samples;
     }
-    const int kMostSamples = 64;
-    if (total > kMostSamples)
-        for (Span& sp : spans) sp.samples = std::max(1, sp.samples * kMostSamples / total);
 
-    const int w = frames[spans[0].i].w, h = frames[spans[0].i].h;
-    Image res(w, h);
-    for (const Span& sp : spans) {
-        const Image& A = frames[sp.i];
-        const Image& B = frames[sp.i + 1];
-        const float wgt = sp.share / float(sp.samples);
+    // Adds the part lo..hi (0..1) of the way from A to B, with weight `wgt`.
+    void gatherSpan(const Image& A, const Image& B, const Flow& flow, float lo, float hi, double wgt) {
+        if (res.empty()) res = Image(w, h);
+        const int most = std::min(std::max(int(std::ceil(flow.maxMove * (hi - lo) / 1.5f)), 1), mostSamples);
         parallelFor(h, [&](int y) {
             float* d = res.row(y);
+            const float* pa = A.row(y);
+            const float* pb = B.row(y);
             for (int x = 0; x < w; ++x) {
                 float vx, vy;
-                sp.flow.at(float(x), float(y), vx, vy);
+                flow.at(float(x), float(y), vx, vy);
+                const float move = std::fabs(vx) + std::fabs(vy);
                 float acc[4] = {0, 0, 0, 0};
-                if (std::fabs(vx) + std::fabs(vy) < 0.05f) {
+                if (move < 0.05f) {
                     // Nothing moving here: the plain blend of the two frames.
-                    const float s = 0.5f * (sp.lo + sp.hi);
-                    const float* pa = A.row(y) + size_t(x) * 4;
-                    const float* pb = B.row(y) + size_t(x) * 4;
-                    for (int k = 0; k < 4; ++k) acc[k] = (pa[k] + (pb[k] - pa[k]) * s) * float(sp.samples);
+                    const float s = 0.5f * (lo + hi);
+                    for (int k = 0; k < 4; ++k) acc[k] = pa[x * 4 + k] + (pb[x * 4 + k] - pa[x * 4 + k]) * s;
                 } else {
-                    for (int q = 0; q < sp.samples; ++q) {
+                    // In-between positions less than a pixel apart: as many as
+                    // the fastest thing in the frame needs at most, fewer
+                    // where little moves.
+                    const int n = std::min(std::max(int(std::ceil(std::sqrt(vx * vx + vy * vy) * (hi - lo) / 0.75f)), 1), most);
+                    for (int q = 0; q < n; ++q) {
                         // The picture a fraction s of the way from A to B: what
                         // was s*v back in A, and what will be (1-s)*v on in B.
-                        const float s = sp.lo + (sp.hi - sp.lo) * (float(q) + 0.5f) / float(sp.samples);
+                        const float s = lo + (hi - lo) * (float(q) + 0.5f) / float(n);
                         float ca[4], cb[4];
                         sampleRGBA(A, float(x) - s * vx, float(y) - s * vy, ca);
                         sampleRGBA(B, float(x) + (1.f - s) * vx, float(y) + (1.f - s) * vy, cb);
                         for (int k = 0; k < 4; ++k) acc[k] += ca[k] + (cb[k] - ca[k]) * s;
                     }
+                    for (int k = 0; k < 4; ++k) acc[k] /= float(n);
                 }
-                for (int k = 0; k < 4; ++k) d[size_t(x) * 4 + k] += acc[k] * wgt;
+                for (int k = 0; k < 4; ++k) d[size_t(x) * 4 + k] += acc[k] * float(wgt);
             }
         });
+        total += wgt;
     }
-    parallelFor(h, [&](int y) {
-        float* p = res.row(y);
-        for (int x = 0; x < w * 4; x += 4)
-            for (int c = 0; c < 3; ++c) p[x + c] = encode(p[x + c], encoding);
-    });
-    out = std::move(res);
+};
+
+Exposure::Exposure(double t, float width, int encoding, int frameCount, bool interpolate) : d(new Impl) {
+    d->t = t;
+    d->width = std::max(width, 0.f);
+    d->encoding = encoding;
+    d->point = d->width < 1e-3f;
+    d->nearestOnly = d->point && !interpolate;
+    d->a = t - d->width / 2.0;
+    d->b = t + d->width / 2.0;
+    // About 64 positions over the whole exposure, 24 in any one gap.
+    const int gaps = std::max(1, frameCount - 1);
+    d->mostSamples = std::min(24, std::max(1, 64 / gaps));
+}
+
+Exposure::~Exposure() = default;
+
+bool Exposure::needsMore() const { return !d->done; }
+
+void Exposure::add(Image&& frame, int time) {
+    Impl& m = *d;
+    if (m.done || frame.empty()) return;
+    if (m.first) {
+        m.first = false;
+        m.w = frame.w;
+        m.h = frame.h;
+        if (!m.nearestOnly && m.b <= double(time)) {  // the exposure is over before this frame
+            m.early = std::move(frame);
+            m.done = true;
+            return;
+        }
+        m.a = std::max(m.a, double(time));
+        if (!m.nearestOnly) m.prevPyr = pyramidOf(frame);
+        m.prev = std::move(frame);
+        m.prevTime = time;
+        return;
+    }
+    if (frame.w != m.w || frame.h != m.h || time <= m.prevTime) return;
+    if (m.nearestOnly) {
+        if (std::fabs(time - m.t) < std::fabs(m.prevTime - m.t)) {
+            m.prev = std::move(frame);
+            m.prevTime = time;
+        } else {
+            m.done = true;  // getting further away
+        }
+        return;
+    }
+    const double t0 = m.prevTime, t1 = time;
+    double lo = std::max(m.a, t0), hi = std::min(m.b, t1);
+    const bool inGap = m.point ? (m.t > t0 && m.t < t1) : (hi - lo > 1e-6);
+    Pyramid pyr = pyramidOf(frame);  // from the picture as it is, before linear light
+    bool linear = false;
+    if (inGap) {
+        const Flow flow = estimateFlow(m.prevPyr, pyr);
+        if (!m.prevLinear) m.toLinear(m.prev);
+        m.toLinear(frame);
+        linear = true;
+        if (m.point) {
+            const float s = float((m.t - t0) / (t1 - t0));
+            m.gatherSpan(m.prev, frame, flow, s, s, 1.0);
+        } else {
+            m.gatherSpan(m.prev, frame, flow, float((lo - t0) / (t1 - t0)), float((hi - t0) / (t1 - t0)), hi - lo);
+        }
+    }
+    if (m.b <= t1) {
+        // Nothing after this frame is in the exposure. Keep this frame only if
+        // it may be the answer itself (nothing gathered: it is the nearest).
+        m.done = true;
+        if (m.total > 0) {
+            m.prev = Image();
+            return;
+        }
+    }
+    m.prev = std::move(frame);
+    m.prevTime = time;
+    m.prevLinear = linear;
+    m.prevPyr = std::move(pyr);
+}
+
+bool Exposure::finish(Image& out) {
+    Impl& m = *d;
+    if (!m.early.empty()) {
+        out = std::move(m.early);
+        return true;
+    }
+    if (m.total > 0) {
+        const Curve& cv = curveFor(m.encoding);
+        const float inv = float(1.0 / m.total);
+        const int enc_ = m.encoding;
+        parallelFor(m.h, [&](int y) {
+            float* p = m.res.row(y);
+            for (int x = 0; x < m.w * 4; x += 4) {
+                for (int c = 0; c < 3; ++c) p[x + c] = enc(cv, p[x + c] * inv, enc_);
+                p[x + 3] *= inv;
+            }
+        });
+        out = std::move(m.res);
+        return true;
+    }
+    if (m.prev.empty()) return false;
+    out = std::move(m.prev);  // one frame, or none of them inside the exposure: the nearest
+    return true;
+}
+
+void exposeMotion(std::vector<Image>& frames, const std::vector<int>& times, double t, float width,
+                  int encoding, Image& out) {
+    if (frames.empty()) return;
+    Exposure ex(t, width, encoding, int(frames.size()), false);
+    for (size_t i = 0; i < frames.size(); ++i) ex.add(std::move(frames[i]), times[i]);
+    ex.finish(out);
+}
+
+// ------------------------------------------------------------ hand crank
+
+namespace {
+
+const int kCrankWaves = 4;
+// The drift: four slow waves that never line up, each this strong.
+const double kCrankWave = 0.45;
+const double kCrankPeriods[kCrankWaves] = {2.0, 1.17, 0.69, 0.41};  // of `wander`
+
+struct CrankWaves {
+    double amp[kCrankWaves + 1], omega[kCrankWaves + 1], phase[kCrankWaves + 1];
+};
+
+CrankWaves crankWaves(const Crank& c) {
+    CrankWaves cw;
+    const double A = std::min(std::max(double(c.amount), 0.0), 1.0);
+    const double R = std::min(std::max(double(c.randomness), 0.0), 1.0);
+    // Never slower than a fifth of normal speed (and so never backwards).
+    const double swing = A * ((1.0 - R) + R * kCrankWave * kCrankWaves);
+    const double k = swing > 0.8 ? 0.8 / swing : 1.0;
+    const double twoPi = 6.283185307179586;
+    cw.amp[0] = k * A * (1.0 - R);
+    cw.omega[0] = twoPi / std::max(double(c.turn), 1.0);
+    for (int i = 0; i < kCrankWaves; ++i) {
+        cw.amp[i + 1] = k * A * R * kCrankWave;
+        cw.omega[i + 1] = twoPi / (std::max(double(c.wander), 1.0) * kCrankPeriods[i]);
+    }
+    for (int i = 0; i <= kCrankWaves; ++i)
+        cw.phase[i] = double(mix64(mix64(c.seed) + uint64_t(i) * 977u) >> 11) / 9007199254740992.0 * twoPi;
+    return cw;
+}
+
+inline double crankOffset(const CrankWaves& cw, double tau) {  // e(tau)
+    double e = 0;
+    for (int i = 0; i <= kCrankWaves; ++i) e += cw.amp[i] / cw.omega[i] * std::sin(cw.omega[i] * tau + cw.phase[i]);
+    return e;
+}
+
+}  // namespace
+
+double crankRate(const Crank& c, double tau) {
+    const CrankWaves cw = crankWaves(c);
+    double r = 1.0;
+    for (int i = 0; i <= kCrankWaves; ++i) r += cw.amp[i] * std::cos(cw.omega[i] * tau + cw.phase[i]);
+    return r;
+}
+
+double crankReach(const Crank& c) {
+    const CrankWaves cw = crankWaves(c);
+    double e = 0;
+    for (int i = 0; i <= kCrankWaves; ++i) e += cw.amp[i] / cw.omega[i];
+    return e;
+}
+
+double crankTime(const Crank& c, double n) {
+    if (c.amount <= 0.f) return n;
+    const CrankWaves cw = crankWaves(c);
+    // theta(tau) = tau + e(tau) only ever rises, and tau is within the reach of n.
+    double reach = 0;
+    for (int i = 0; i <= kCrankWaves; ++i) reach += cw.amp[i] / cw.omega[i];
+    double lo = n - reach - 1e-6, hi = n + reach + 1e-6;
+    for (int it = 0; it < 60; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (mid + crankOffset(cw, mid) < n) lo = mid;
+        else hi = mid;
+    }
+    return 0.5 * (lo + hi);
 }
 
 void blendFrames(const std::vector<const Image*>& frames, const std::vector<float>& weights,

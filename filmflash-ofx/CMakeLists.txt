@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(FilmFlash VERSION 1.8.0 LANGUAGES CXX)
+project(FilmFlash VERSION 1.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,6 +54,8 @@ add_executable(encoding_check tools/encoding_check.cpp)
 target_link_libraries(encoding_check PRIVATE flash_engine)
 add_executable(motion_blur_check tools/motion_blur_check.cpp)
 target_link_libraries(motion_blur_check PRIVATE flash_engine)
+add_executable(crank_check tools/crank_check.cpp)
+target_link_libraries(crank_check PRIVATE flash_engine)
 
 if(NOT WIN32)
   add_executable(minihost ${CMAKE_CURRENT_SOURCE_DIR}/../ofx-testhost/minihost.cpp)
@@ -64,6 +66,32 @@ if(NOT WIN32)
   add_test(NAME log_curves COMMAND encoding_check)
   # Motion blur is a continuous smear, not a stack of whole frames.
   add_test(NAME motion_blur_is_continuous COMMAND motion_blur_check)
+  # Hand crank: time only runs forward, the clip keeps its length, action speed
+  # is 1 / crank speed; a frame between two source frames is the in-between
+  # picture. Timing shift: lights streak one way, fading, and wrap or stop.
+  add_test(NAME crank_and_timing_shift COMMAND crank_check)
+  # Hand crank through the plugin: reads the frames either side of the moment
+  # each frame was taken, the same picture whatever order frames render in.
+  add_test(NAME effect_hand_crank
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crank.rgb --context filter
+                   --offset 8 --frames 32 --set timing=3 --set handCrank=0.5 --set crankRandomness=0.7
+                   --expect-fetches-above 1.5 --expect-no-failed-fetches --max-below 1.0)
+  # ... on top of a run-out, on log footage.
+  add_test(NAME effect_hand_crank_with_run_out
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_crank_out.rgb --context filter
+                   --frames 40 --set timing=1 --set flashLength=16 --set speedRamp=16 --set spareHandles=8
+                   --set handCrank=0.3 --set encoding=5 --expect-mean-above 39:0.6 --expect-fetches-above 1.5)
+  # Timing Off with everything at 0 leaves the clip alone.
+  add_test(NAME effect_off_is_identity
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_off.rgb --context filter
+                   --set timing=3 --expect-identity-at 0:Source --expect-identity-at 30:Source)
+  # Timing shift with jitter and shake, as an effect and inside the transition.
+  add_test(NAME effect_timing_shift
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/e_shift.rgb --context filter
+                   --set timing=3 --set timingShift=0.3 --set shiftJitter=1 --set shiftShake=3 --max-below 1.0)
+  add_test(NAME transition_timing_shift
+           COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/t_shift.rgb --context transition
+                   --set timingShift=0.25 --set shiftDirection=1 --set encoding=5 --expect-mean-above 23:0.6)
   # Transition, defaults: untouched at both ends, near white at the cut, never clipped.
   add_test(NAME transition_defaults
            COMMAND minihost ${FF} synthetic 192 108 ${CMAKE_BINARY_DIR}/t_default.rgb --context transition
