@@ -94,7 +94,9 @@ struct Look {
     // streak up or down the frame. All off at 0.
     float shiftAmount = 0.f;      // share of the exposure made while the film moves, 0..1
     float shiftLength = 0.f;      // how far it travels in that time, pixels
-    int shiftDirection = 1;       // +1 streaks run up the picture, -1 down
+    int shiftDirection = 1;       // +1 streaks run up the picture, -1 down, 0 both
+    float shiftFalloff = 1.f;     // 0 = even along its length, higher = fades from the light
+    float shiftCleanup = 0.f;     // 0 = everything streaks, 1 = only the brightest things
     float shiftHighlights = 5.f;  // how hot the brightest parts count as, stops over the middle
     bool shiftWrap = true;        // a streak leaving the frame lands on the next frame
     int shiftRoll = 0;            // the whole frame out of register, pixels (+ = up)

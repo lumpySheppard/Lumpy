@@ -132,7 +132,43 @@ int main() {
         render(down, 0.f, lk, down);
         check(at(down, ly + 10) > 0.2f && std::fabs(at(down, ly - 20) - 0.05f) < 0.01f, "Down: the streak runs the other way");
 
+        lk.shiftDirection = 0;
+        Image both = lamp(w, h, lx, ly);
+        render(both, 0.f, lk, both);
+        check(at(both, ly + 10) > 0.15f && std::fabs(at(both, ly + 10) - at(both, ly - 10)) < 0.01f,
+              "Up & Down: the same streak both ways");
+
         lk.shiftDirection = +1;
+        lk.shiftFalloff = 0.f;
+        Image flat = lamp(w, h, lx, ly);
+        render(flat, 0.f, lk, flat);
+        check(std::fabs(at(flat, ly - 10) - at(flat, ly - 50)) < 0.01f && at(flat, ly - 50) > 0.2f,
+              "Falloff 0: the streak is even along its length");
+        lk.shiftFalloff = 1.f;
+
+        // Cleanup: a mid-grey frame smears everywhere without it; with it the
+        // grey is left alone and the light still streaks.
+        auto greyLamp = [&] {
+            Image im = lamp(w, h, lx, ly);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                    if (im.row(y)[size_t(x) * 4] < 0.5f)
+                        for (int c = 0; c < 3; ++c) im.row(y)[size_t(x) * 4 + c] = y < 60 ? 0.5f : 0.3f;
+            return im;
+        };
+        Image veil = greyLamp(), clean = greyLamp();
+        render(veil, 0.f, lk, veil);
+        lk.shiftCleanup = 0.7f;
+        render(clean, 0.f, lk, clean);
+        lk.shiftCleanup = 0.f;
+        // (Row 50 is in the lighter band; the darker grey below it smears up into it.)
+        std::printf("      grey 0.50 above a 0.30 band: %.3f smeared, %.3f with Cleanup; the light's streak %.3f\n",
+                    veil.row(50)[4], clean.row(50)[4], at(clean, ly - 10));
+        check(std::fabs(veil.row(50)[4] - 0.5f) > 0.004f, "without Cleanup the whole picture smears");
+        check(std::fabs(clean.row(50)[4] - 0.5f) < 0.002f && std::fabs(clean.row(70)[4] - 0.3f) < 0.002f,
+              "with Cleanup the rest of the picture is left exactly alone");
+        check(at(clean, ly - 10) > at(clean, ly + 10) + 0.1f, "with Cleanup the light still streaks");
+
         lk.shiftWrap = true;
         Image top = lamp(w, h, lx, 10);  // near the top: the streak leaves the frame
         render(top, 0.f, lk, top);

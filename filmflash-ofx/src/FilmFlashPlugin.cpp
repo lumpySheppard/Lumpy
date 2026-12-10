@@ -44,7 +44,7 @@ enum P {
     P_SPEEDUP, P_MAXSPEED, P_BLUR, P_SHUTTER, P_MAXBLUR,
     P_DIAG, P_HANDLES, P_SPEEDCURVE, P_RAMP,
     P_CRANK, P_CRANKRAND, P_CRANKTURN, P_CRANKWANDER, P_CRANKEXP, P_CRANKSPEED,
-    P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP,
+    P_TSHIFT, P_TSLEN, P_TSDIR, P_TSHI, P_TSJIT, P_TSSHAKE, P_TSWRAP, P_TSFALL, P_TSCLEAN,
     P_COUNT
 };
 enum PType { kDbl, kInt, kChoice, kRGB, kBool };
@@ -192,10 +192,19 @@ const std::vector<PDef>& defs() {
          "heavy.",
          {0}, 0, 1, 0, 0.6, {}},
         {P_TSLEN, "shiftLength", kDbl, kBoth, "grpShift", "Streak Length",
-         "How far the film travels in that time, as a percentage of the frame height.", {30}, 0,
+         "How far the film travels in that time, as a percentage of the frame height.", {50}, 0,
          100, 0, 100, {}},
+        {P_TSFALL, "shiftFalloff", kDbl, kBoth, "grpShift", "Streak Falloff",
+         "0 = each streak is even along its whole length (the film moving at a steady speed). "
+         "Higher = brightest at the light and fading away from it (the film coming to rest).",
+         {1}, 0, 6, 0, 4, {}},
         {P_TSDIR, "shiftDirection", kChoice, kBoth, "grpShift", "Streak Direction",
-         "Which way the streaks run from the lights.", {0}, 0, 1, 0, 1, {"Up", "Down"}},
+         "Which way the streaks run from the lights.", {0}, 0, 2, 0, 2, {"Up", "Down", "Up & Down"}},
+        {P_TSCLEAN, "shiftCleanup", kDbl, kBoth, "grpShift", "Cleanup",
+         "Keeps the darker parts of the picture from streaking. 0 = everything smears, a veil "
+         "over the whole frame. Higher = only lights and bright edges streak and the rest "
+         "stays clean.",
+         {0}, 0, 1, 0, 1, {}},
         {P_TSHI, "shiftHighlights", kDbl, kBoth, "grpShift", "Highlight Heat",
          "How much hotter than the rest the brightest parts of the picture count as, in "
          "stops. Higher: lamps and windows throw long bright streaks. Lower: an even smear "
@@ -356,7 +365,10 @@ void shiftFor(const Values& v, int frame, int height, flash::Look& lk) {
     const float jit = v.f(P_TSJIT);
     lk.shiftAmount = std::min(std::max(v.f(P_TSHIFT) * (1.f + jit * rnd(0)), 0.f), 0.95f);
     lk.shiftLength = std::max(0.f, v.f(P_TSLEN) / 100.f * float(height) * (1.f + 0.5f * jit * rnd(1)));
-    lk.shiftDirection = int(v.v[P_TSDIR][0]) == 0 ? +1 : -1;
+    const int dirChoice = int(v.v[P_TSDIR][0]);
+    lk.shiftDirection = dirChoice == 0 ? +1 : dirChoice == 1 ? -1 : 0;
+    lk.shiftFalloff = v.f(P_TSFALL);
+    lk.shiftCleanup = v.f(P_TSCLEAN);
     lk.shiftHighlights = v.f(P_TSHI);
     lk.shiftWrap = v.v[P_TSWRAP][0] != 0.0;
     const float r = rnd(2);  // mostly small jumps, now and then a big one
