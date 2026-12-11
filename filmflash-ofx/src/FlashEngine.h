@@ -166,17 +166,57 @@ struct Crank {
     float normal = 24.f;     // the speed at which nothing changes (the footage's frame rate)
     float cycle = 24.f;      // frames one slow-fast-slow swing lasts
     float randomness = 0.5f; // 0 = every swing the same, 1 = no two alike
+    // Jolts: now and then the hand catches. The camera drops to `joltFps` for
+    // about one frame (that frame is brighter, more blurred, and the action
+    // in it leaps on) and eases back over `joltRecovery` frames. The time it
+    // lost is made up over the next few seconds in the action alone (it runs
+    // a little fast; the brightness is left as the swing has it), so the
+    // clip still keeps its length. At irregular moments, `jolts` a second on
+    // average, each a little different. 0 = none.
+    float jolts = 0.f;
+    float joltFps = 6.f;
+    float joltRecovery = 3.f;
     uint32_t seed = 1;
+    // True Speed (keepLength false, the default): the action runs at the
+    // camera's real average speed, as a hand gives it: a camera slow on
+    // average plays the shot fast and gets through the footage early, one
+    // fast on average plays it slow. The action is level with the footage at
+    // frame `start` (give or take the swing) and runs on from there.
+    // Keep Length: `fastest` is ignored and worked out from `slowest` (and
+    // what the jolts lose) so the camera averages exactly normal speed and
+    // the shot keeps its length.
+    bool keepLength = false;
+    // Holds: now and then the hand settles at one speed for a while, then
+    // goes back to swinging. `holds` a minute on average, at irregular
+    // moments; each at a speed anywhere from Slowest to Fastest (so under or
+    // overcranked), lasting about `holdLength` frames on screen (half to
+    // twice that). 0 = none. With True Speed a hold changes the shot's
+    // timing for good (a slow one gets through the footage faster); with
+    // Keep Length its gain or loss is made up in the action afterwards.
+    float holds = 0.f;
+    float holdLength = 36.f;
+    double start = 0.0;
 };
-// The camera's speed at real time tau, as a multiple of normal (always > 0).
+// The camera's speed at real time tau, as a multiple of normal (always > 0):
+// what a frame's brightness and blur follow.
 double crankRate(const Crank& c, double tau);
-// The real time at which frame n is taken. Within crankReach() of n.
+// How fast the action goes by at tau: the same, plus the making up of the
+// time jolts lose. Without jolts, the same as crankRate.
+double crankPace(const Crank& c, double tau);
+// The real time at which frame n is taken. Within crankReach() of n (with
+// True Speed, of start + (n - start) / crankMean()).
 double crankTime(const Crank& c, double n);
 // The furthest crankTime() ever gets from n, in frames.
 double crankReach(const Crank& c);
-// The camera's average speed, as a multiple of normal (1 when the limits
-// straddle normal speed evenly enough).
+// The film's average speed, as a multiple of normal, jolts and all (1 with
+// Keep Length).
 double crankMean(const Crank& c);
+// The fastest the swing goes, in frames per second: Fastest, or with Keep
+// Length the speed worked out to balance Slowest and the jolts.
+double crankFastestUsed(const Crank& c);
+// The speed the hand is holding at tau, in frames per second, or 0 when it
+// isn't holding.
+double crankHoldFps(const Crank& c, double tau);
 
 // Source frames to average for a frame centred at source time `t` with an
 // exposure window `width` frames wide (box filter over whole frames).
@@ -190,6 +230,19 @@ std::vector<std::pair<int, float>> blurTaps(double t, float width);
 // space (their contents are destroyed).
 void exposeMotion(std::vector<Image>& frames, const std::vector<int>& times, double t, float width,
                   int encoding, Image& out);
+
+// A longer exposure made from ONE real frame, as a long shutter on film would
+// record it: the frame streaked along its own motion, for exactly as long
+// as the shutter was open. `offset` is where the exposure is centred, in
+// frames from this frame (within half a frame), `width` how many frames
+// longer than the footage's own it lasts. The motion is measured toward
+// `before` and `after` (the neighbouring source frames; either may be
+// null). Only the one frame's picture is used, so where the motion is hard
+// to read the streak is a little off, never a doubled, see-through image.
+// In linear light; with `linear` the result may be left so (*linear says).
+// A value that isn't a number doesn't spread.
+bool smearExposure(Image&& frame, const Image* before, const Image* after, double offset, float width,
+                   int encoding, Image& out, bool* linear = nullptr);
 
 // The same exposure, built up one frame at a time so that only two frames
 // and the result are ever in memory, however long the exposure. Feed it the
@@ -206,6 +259,25 @@ public:
     // False if no frame was added. With `linear`, the result may be left in
     // linear light (for render(), which then skips decoding it): *linear
     // says whether it was.
+    bool finish(Image& out, bool* linear = nullptr);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d;
+};
+
+// A longer exposure made of real frames, the way film makes one: each source
+// frame the shutter was open for, added in linear light by how long it was
+// open for it (blurTaps). No motion is estimated and nothing is warped. Fed
+// one frame at a time, so only one frame and the result are ever held. A
+// single frame comes back exactly as it was. A value that isn't a number
+// adds nothing.
+class FrameBlend {
+public:
+    explicit FrameBlend(int encoding);
+    ~FrameBlend();
+    void add(Image&& frame, float weight);  // a frame of another size is ignored
+    // False if no frame was added. With `linear`, a blend may be left in
+    // linear light (*linear says whether it was), as Exposure::finish.
     bool finish(Image& out, bool* linear = nullptr);
 private:
     struct Impl;

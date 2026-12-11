@@ -4,7 +4,7 @@ name: OFX plugins
 # Intel), runs each through the test host, ad-hoc signs them, and uploads one
 # artifact per plugin (the zipped bundle plus install-macos.sh):
 #   EriksTV-macOS    (datamosh-ofx/)
-#   FilmFlash-macOS  (filmflash-ofx/)
+#   FilmExposure-macOS  (filmflash-ofx/)
 #   GateFlare-macOS  (gateflare-ofx/)
 on:
   push:
@@ -46,7 +46,7 @@ jobs:
       matrix:
         include:
           - { dir: datamosh-ofx, name: EriksTV }
-          - { dir: filmflash-ofx, name: FilmFlash }
+          - { dir: filmflash-ofx, name: FilmExposure }
           - { dir: gateflare-ofx, name: GateFlare }
     steps:
       - uses: actions/checkout@v4

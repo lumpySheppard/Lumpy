@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <thread>
+#include <unordered_map>
 
 namespace flash {
 
@@ -821,7 +822,7 @@ struct Exposure::Impl {
     double t = 0;
     float width = 0;
     int encoding = 0;
-    int mostSamples = 24;  // in-between positions per gap, at most
+    int mostSamples = 48;  // in-between positions per gap, at most
     bool point = false;    // no width: one in-between picture at t
     bool nearestOnly = false;
     double a = 0, b = 0;   // the exposure, in source time
@@ -862,7 +863,18 @@ struct Exposure::Impl {
     }
 
     // Adds the part lo..hi (0..1) of the way from A to B, with weight `wgt`.
+    // A pixel's own number, for the offsets in gatherSpan (and the frame's).
+    static inline uint32_t hashPixel(uint32_t x, uint32_t y, uint32_t seed) {
+        uint32_t h = seed ^ (x * 0x8DA6B343u) ^ (y * 0xD8163841u);
+        h ^= h >> 16;
+        h *= 0x7FEB352Du;
+        h ^= h >> 15;
+        h *= 0x846CA68Bu;
+        h ^= h >> 16;
+        return h;
+    }
     void gatherSpan(const Image& A, const Image& B, const Flow& flow, float lo, float hi, double wgt) {
+        const uint32_t seed = uint32_t(int64_t(std::floor(t * 64.0)) & 0xFFFFFFFF);  // (the exposure's moment)
         if (res.empty()) res = Image(w, h);
         const int most = std::min(std::max(int(std::ceil(flow.maxMove * (hi - lo) / 1.5f)), 1), mostSamples);
         const int gw = flow.gw, gh = flow.gh;
@@ -899,10 +911,17 @@ struct Exposure::Impl {
                     // the fastest thing in the frame needs at most, fewer
                     // where little moves.
                     const int n = std::min(std::max(int(std::ceil(std::sqrt(vx * vx + vy * vy) * (hi - lo))), 1), most);
+                    // Each pixel takes its positions at its own small offsets
+                    // within their steps (n > 1 only): spaced the same for
+                    // every pixel, a fast-moving edge comes out as a stack of
+                    // copies, stepped; offset, the steps become a fine grain
+                    // along the smear, as on film. Fixed for the frame.
+                    const uint32_t px0 = hashPixel(uint32_t(x), uint32_t(y), seed);
                     for (int q = 0; q < n; ++q) {
                         // The picture a fraction s of the way from A to B: what
                         // was s*v back in A, and what will be (1-s)*v on in B.
-                        const float s = lo + (hi - lo) * (float(q) + 0.5f) / float(n);
+                        const float off = n > 1 ? float((px0 ^ (uint32_t(q) * 0x9E3779B9u)) * 0x85EBCA6Bu >> 8) * (1.f / 16777216.f) : 0.5f;
+                        const float s = lo + (hi - lo) * (float(q) + off) / float(n);
                         float ca[4], cb[4];
                         sample(A, float(x) - s * vx, float(y) - s * vy, ca);
                         sample(B, float(x) + (1.f - s) * vx, float(y) + (1.f - s) * vy, cb);
@@ -926,9 +945,9 @@ Exposure::Exposure(double t, float width, int encoding, int frameCount, bool int
     d->nearestOnly = d->point && !interpolate;
     d->a = t - d->width / 2.0;
     d->b = t + d->width / 2.0;
-    // About 64 positions over the whole exposure, 24 in any one gap.
+    // About 128 positions over the whole exposure, 48 in any one gap.
     const int gaps = std::max(1, frameCount - 1);
-    d->mostSamples = std::min(24, std::max(1, 64 / gaps));
+    d->mostSamples = std::min(48, std::max(1, 128 / gaps));
 }
 
 Exposure::~Exposure() = default;
@@ -1041,6 +1060,113 @@ void exposeMotion(std::vector<Image>& frames, const std::vector<int>& times, dou
     ex.finish(out);
 }
 
+// ------------------------------------------------------------ smear
+
+namespace {
+uint32_t smearHash(uint32_t x, uint32_t y, uint32_t seed) {
+    uint32_t h = x * 0x8DA6B343u ^ y * 0xD8163841u ^ seed * 0xCB1AB31Fu;
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16;
+    return h;
+}
+}  // namespace
+
+bool smearExposure(Image&& frame, const Image* before, const Image* after, double offset, float width,
+                   int encoding, Image& out, bool* linear) {
+    if (linear) *linear = false;
+    if (frame.empty()) return false;
+    const bool useBefore = before && before->w == frame.w && before->h == frame.h;
+    const bool useAfter = after && after->w == frame.w && after->h == frame.h;
+    if (!(width > 0.f) || (!useBefore && !useAfter)) {
+        out = std::move(frame);
+        return true;
+    }
+    // How each part of the frame moves: toward the next frame (forward) and
+    // toward the one before (back). Where only one is known, the other is its
+    // reverse (steady motion).
+    const Pyramid pf = pyramidOf(frame);
+    Flow fwd, back;
+    if (useAfter) fwd = estimateFlow(pf, pyramidOf(*after));
+    if (useBefore) back = estimateFlow(pf, pyramidOf(*before));
+    const bool haveFwd = useAfter, haveBack = useBefore;
+
+    // The frame in linear light, where exposures add. A value that isn't a
+    // number becomes black here, so it can't be smeared into its neighbours.
+    const Curve& cv = curveFor(encoding);
+    parallelFor(frame.h, [&](int y) {
+        float* p = frame.row(y);
+        for (int x = 0; x < frame.w * 4; x += 4) {
+            for (int c = 0; c < 3; ++c) {
+                const float l = dec(cv, p[x + c], encoding);
+                p[x + c] = std::isfinite(l) ? l : 0.f;
+            }
+            if (!std::isfinite(p[x + 3])) p[x + 3] = 0.f;
+        }
+    });
+    const float lo = float(offset - width / 2.0), hi = float(offset + width / 2.0);
+    const uint32_t seed = uint32_t(int64_t(std::floor(offset * 64.0 + width * 4096.0)) & 0xFFFFFFFF);
+    Image res(frame.w, frame.h);
+    parallelFor(frame.h, [&](int y) {
+        float* d = res.row(y);
+        for (int x = 0; x < frame.w; ++x) {
+            // Where this spot of the picture was a frame later, and a frame
+            // earlier, in pixels.
+            float fx = 0.f, fy = 0.f, bx = 0.f, by = 0.f;
+            if (haveFwd) fwd.at(float(x), float(y), fx, fy);
+            if (haveBack) back.at(float(x), float(y), bx, by);
+            if (!haveFwd) { fx = -bx; fy = -by; }
+            if (!haveBack) { bx = -fx; by = -fy; }
+            // At time tau (in frames, 0 = this frame) the thing now here was
+            // tau of the way along its path. The light that fell on this spot
+            // of film came from what passed over it: the picture tau of the
+            // way back along that path.
+            auto shiftAt = [&](float tau, float& sx, float& sy) {
+                if (tau >= 0.f) { sx = tau * fx; sy = tau * fy; }
+                else { sx = -tau * bx; sy = -tau * by; }
+            };
+            float ax, ay, zx, zy;
+            shiftAt(lo, ax, ay);
+            shiftAt(hi, zx, zy);
+            // (How far the path runs, in pixels: through this frame's own
+            // position when the exposure spans it.)
+            const float span = lo < 0.f && hi > 0.f ? std::fabs(ax) + std::fabs(ay) + std::fabs(zx) + std::fabs(zy)
+                                                    : std::fabs(zx - ax) + std::fabs(zy - ay);
+            // Positions about a pixel apart along the path, each pixel at its
+            // own small offsets within their steps: spaced the same for every
+            // pixel, a fast edge comes out stepped; offset, the steps become a
+            // fine grain along the streak, as on film.
+            const int n = std::min(std::max(int(std::ceil(span)), 1), 96);
+            const uint32_t h0 = smearHash(uint32_t(x), uint32_t(y), seed);
+            float acc[4] = {0, 0, 0, 0};
+            for (int q = 0; q < n; ++q) {
+                const float r = n > 1 ? float((h0 ^ (uint32_t(q) * 0x9E3779B9u)) * 0x85EBCA6Bu >> 8) * (1.f / 16777216.f) : 0.5f;
+                const float tau = lo + (hi - lo) * (float(q) + r) / float(n);
+                float sx, sy, c[4];
+                shiftAt(tau, sx, sy);
+                sampleRGBA(frame, float(x) - sx, float(y) - sy, c);
+                for (int k = 0; k < 4; ++k) acc[k] += c[k];
+            }
+            const float inv = 1.f / float(n);
+            for (int k = 0; k < 4; ++k) d[size_t(x) * 4 + k] = acc[k] * inv;
+        }
+    });
+    if (linear) {
+        out = std::move(res);
+        *linear = true;
+        return true;
+    }
+    parallelFor(res.h, [&](int y) {
+        float* p = res.row(y);
+        for (int x = 0; x < res.w * 4; x += 4)
+            for (int c = 0; c < 3; ++c) p[x + c] = enc(cv, p[x + c], encoding);
+    });
+    out = std::move(res);
+    return true;
+}
+
 // ------------------------------------------------------------ hand crank
 
 namespace {
@@ -1051,13 +1177,24 @@ const int kCrankWaves = 5;
 const double kCrankShare[kCrankWaves - 1] = {0.45, 0.30, 0.15, 0.10};
 const double kCrankPeriod[kCrankWaves - 1] = {1.31, 2.13, 0.62, 0.37};  // of the cycle
 
-// The camera's speed is rate(u) = c0 + a u + b u^2: a straight swing between
-// the limits, bowed (b) so that its average comes out at normal speed when
-// the limits allow. Being sums of cosines, it can be added up exactly.
+// The camera's speed is rate(u) = c0 + a u: a straight swing between the
+// limits, averaging their middle. (b u^2 is there for a bowed swing; it is
+// 0.) Being sums of cosines, it can be added up exactly. With Keep Length
+// the fastest is worked out so the average, jolts and all, is normal speed.
 struct CrankModel {
     bool on = false;
     double c[kCrankWaves], w[kCrankWaves], ph[kCrankWaves];
     double c0 = 1, a = 0, b = 0, mean = 1;
+    double hi = 1;  // the fastest the swing goes, x normal
+    // Jolts (see Crank). Times in real frames: each jolt sits in its own slot
+    // of `jT` and starts at a random point in it, holds the slow speed for
+    // `jH`, eases back over `jR`, then makes the time up over `jK` (a few
+    // seconds, in the action's timing only).
+    bool jolting = false;
+    double jT = 0, jH = 0, jR = 0, jK = 48, jFps = 1;
+    double jBias = 0;  // how far ahead the jolts put the action, on average (see setJoltBias)
+    double jLoss = 0;  // the time an average jolt loses, in frames
+    uint64_t jSeed = 0;
     // (rate - mean) as plain cosines: amp * cos(om * tau + phase)
     int n = 0;
     double amp[kCrankWaves + kCrankWaves * kCrankWaves], om[kCrankWaves + kCrankWaves * kCrankWaves],
@@ -1068,30 +1205,409 @@ struct CrankModel {
         for (int i = 0; i < kCrankWaves; ++i) u += c[i] * std::cos(w[i] * tau + ph[i]);
         return u;
     }
-    double rate(double tau) const {
+    double swingRate(double tau) const {
         const double u = swing(tau);
-        return std::max(0.02, c0 + a * u + b * u * u);
+        return c0 + a * u + b * u * u;
+    }
+    // The camera's speed while the shutter is open: what a frame's brightness
+    // and blur follow. The catches are in it; the making up of their lost
+    // time is not (see pace()).
+    double rate(double tau) const { return std::max(0.02, baseRate(tau) - joltDip(tau)); }
+    // How fast the film goes by: what the action's timing follows. The same,
+    // plus the evening out of each jolt's loss: the action runs a little
+    // fast or slow for a while, the brightness is left alone.
+    double pace(double tau) const {
+        return std::max(0.02, baseRate(tau) - joltDip(tau) + joltCatchUp(tau));
     }
     // How far ahead of a steady camera the crank has got by tau, in frames.
+    // (With True Speed the holds are added from Start Frame: see holdShift.)
     double ahead(double tau) const {
         double e = 0;
         for (int k = 0; k < n; ++k) e += amp[k] / om[k] * std::sin(om[k] * tau + phase[k]);
-        return e / mean;
+        return (e + joltAhead(tau) + (keep ? holdAheadKeep(tau) : 0.0)) / mean;
+    }
+    // The swing's speed added up from 0 to x (exactly: sums of cosines).
+    double swingSum(double x) const {
+        double e = c0 * x;
+        for (int k = 0; k < n; ++k) e += amp[k] / om[k] * std::sin(om[k] * x + phase[k]);
+        return e;
+    }
+
+    // ---- holds: now and then the hand settles at one speed, under or over
+    // normal, for a while, then goes back to swinging. Each hold sits in its
+    // own slot of time (hT); its speed is anywhere from Slowest to Fastest
+    // (evenly in stops), its length on screen around Hold Length (half to
+    // twice). It eases in and out, and keeps a little of the swing's wobble
+    // (a hand is never quite steady).
+    // With Keep Length the operator then makes up for it: straight after, an
+    // answering hold just as long, as far over the swing as the hold was
+    // under (or under, if it was over), so the time evens out exactly.
+    bool holding = false, keep = false;
+    double hT = 240, hLen = 36, lo = 1, mid = 1, normalFps = 24, holdMeanShift = 0;
+    uint64_t hSeed = 0;
+    struct Part {
+        double t0 = 0, len = 0, e = 1, H = 1;
+    };
+    struct Hold {
+        int64_t i = 0;
+        int parts = 0;
+        Part p[2];
+        double total = 0;  // the time it gains (+) or loses, all told
+    };
+    mutable std::unordered_map<int64_t, Hold> hMemo;
+    double holdRandom(int64_t i, uint64_t k) const {
+        return double(mix64(mix64(hSeed + uint64_t(i) * 0x9E3779B97F4A7C15ull) + k) >> 11) / 9007199254740992.0;
+    }
+    static double partW(const Part& q, double u) {
+        if (u <= 0 || u >= q.len) return 0;
+        const double pi = 3.141592653589793;
+        if (u < q.e) return 0.5 * (1.0 - std::cos(pi * u / q.e));
+        if (u > q.len - q.e) return 0.5 * (1.0 - std::cos(pi * (q.len - u) / q.e));
+        return 1;
+    }
+    // How much faster (or slower) than the swing a hold makes the camera.
+    double partDelta(const Part& q, double tau) const {
+        const double w = partW(q, tau - q.t0);
+        return w > 0 ? w * ((q.H - mid) - 0.85 * (swingRate(tau) - mid)) : 0.0;
+    }
+    // The time a part has gained by u into it (in frames; less than 0 when
+    // it is slower than the swing would have been). Its middle exactly, its
+    // easing in and out by Simpson's rule.
+    double partBy(const Part& q, double u) const {
+        u = std::min(std::max(u, 0.0), q.len);
+        auto simpson = [&](double a, double b) {
+            if (b <= a) return 0.0;
+            const int k = 12;
+            const double st = (b - a) / k;
+            double sum = partDelta(q, q.t0 + a) + partDelta(q, q.t0 + b);
+            for (int j = 1; j < k; ++j) sum += (j % 2 ? 4.0 : 2.0) * partDelta(q, q.t0 + a + j * st);
+            return sum * st / 3.0;
+        };
+        const double a = q.e, b = q.len - q.e;
+        double total = simpson(0.0, std::min(u, a));
+        if (u > a) {
+            const double x = std::min(u, b), L = x - a;
+            total += (q.H - mid) * L - 0.85 * (swingSum(q.t0 + x) - swingSum(q.t0 + a) - mid * L);
+        }
+        if (u > b) total += simpson(b, u);
+        return total;
+    }
+    const Hold& hold(int64_t i) const {
+        auto it = hMemo.find(i);
+        if (it != hMemo.end()) return it->second;
+        if (hMemo.size() > 100000) hMemo.clear();
+        Hold h;
+        h.i = i;
+        Part& q = h.p[0];
+        q.H = hi > lo ? lo * std::pow(hi / lo, holdRandom(i, 3)) : lo;
+        const double onScreen = hLen * std::exp2(2.0 * holdRandom(i, 1) - 1.0);
+        // On screen the hold is H frames for each frame of the camera's time.
+        q.len = std::min(std::max(onScreen / q.H, 4.0), (keep ? 0.45 : 0.9) * hT);
+        q.e = std::min(0.25 * q.len, 0.5 * normalFps);
+        q.t0 = double(i) * hT + holdRandom(i, 2) * (hT - (keep ? 2.0 : 1.0) * q.len);
+        h.parts = 1;
+        const double gained = partBy(q, q.len);
+        if (keep) {
+            // The answer: as long, at the speed that gains back exactly what
+            // the hold gained or lost (its time is (H - mid) times its
+            // length, less the eased ends: len - e, plus the wobble's).
+            Part& r = h.p[1];
+            r = q;
+            r.t0 = q.t0 + q.len;
+            r.H = mid;
+            const double atMid = partBy(r, r.len);
+            r.H = std::max(0.05, mid + (-gained - atMid) / (r.len - r.e));
+            h.parts = 2;
+        }
+        h.total = 0;
+        for (int k = 0; k < h.parts; ++k) h.total += partBy(h.p[k], h.p[k].len);
+        return hMemo[i] = h;
+    }
+    double holdBy(const Hold& h, double tau) const {
+        double e = 0;
+        for (int k = 0; k < h.parts; ++k) e += partBy(h.p[k], tau - h.p[k].t0);
+        return e;
+    }
+    double holdDelta(double tau) const {
+        if (!holding) return 0;
+        const Hold& h = hold(int64_t(std::floor(tau / hT)));
+        double d = 0;
+        for (int k = 0; k < h.parts; ++k) d += partDelta(h.p[k], tau);
+        return d;
+    }
+    double baseRate(double tau) const { return swingRate(tau) + holdDelta(tau); }
+    double holdTotal(int64_t i) const { return hold(i).total; }
+    // Keep Length: a hold and its answer add up to nothing, so only the one
+    // under way counts (and what little the answer couldn't quite even out).
+    double holdAheadKeep(double tau) const {
+        if (!holding) return 0;
+        return holdBy(hold(int64_t(std::floor(tau / hT))), tau);
+    }
+    // True Speed: the time the holds have gained (or lost) since `from`,
+    // for good: nothing makes it up.
+    double holdShift(double from, double tau) const {
+        if (!holding) return 0;
+        const int64_t ks = int64_t(std::floor(from / hT)), kt = int64_t(std::floor(tau / hT));
+        double e = holdBy(hold(kt), tau) - holdBy(hold(ks), from);
+        for (int64_t i = ks; i < kt; ++i) e += holdTotal(i);
+        for (int64_t i = kt; i < ks; ++i) e -= holdTotal(i);
+        return e;
     }
     double reach() const {
         double e = 0;
         for (int k = 0; k < n; ++k) e += std::fabs(amp[k] / om[k]);
+        // (What one jolt can put the action out by, at most: its loss, the
+        // average loss and their difference; times how many can be under way
+        // at once: catches never overlap, but a correction runs on under
+        // later jolts.)
+        if (jolting) e += (std::ceil((jT + jH + jR + jK) / jT) + 2.0) * 3.0 * hi * (jH + jR) + std::fabs(jBias);
+        // (Keep Length: a hold can be out by its length times how far its
+        // speed is from the swing's, until its answer evens it out.)
+        if (holding && keep) e += 0.45 * hT * (hi + mid);
         return e / mean;
+    }
+
+    // One jolt: where it starts, the speed it catches down to, and the time
+    // it loses. That time stays lost (the action is that much further on, as
+    // with a real camera), except for how far it differs from an average
+    // jolt's: that is evened out over the next few seconds (A, a little fast
+    // or a little slow), so every jolt costs exactly the average and the
+    // timing never wanders. During the catch the camera goes from the swing's
+    // speed to `target` and back: never stopping or running backwards. Each
+    // jolt is a bit shallower or deeper than the last.
+    struct Jolt {
+        double t0 = 0, target = 1, lost = 0, A = 0, K = 1;
+    };
+    double joltRandom(int64_t i, uint64_t k) const {
+        return double(mix64(mix64(jSeed + uint64_t(i) * 0x9E3779B97F4A7C15ull) + k) >> 11) / 9007199254740992.0;
+    }
+    double joltStart(int64_t i) const { return double(i) * jT + joltRandom(i, 1) * (jT - (jH + jR)); }
+    // The catch's shape: caught quickly (over the first fifth, so the speed
+    // never jumps), held, then eased back.
+    double g(double u) const {
+        if (u <= 0) return 0;
+        const double in = 0.2 * jH;
+        if (u < in) return 0.5 * (1.0 - std::cos(3.141592653589793 * u / in));
+        if (u < jH) return 1;
+        if (u < jH + jR) return 0.5 * (1.0 + std::cos(3.141592653589793 * (u - jH) / jR));
+        return 0;
+    }
+    // How much slower than the swing the camera runs, u into the jolt: from
+    // the swing's speed down to `target` and back, so it never stops.
+    double dip(const Jolt& j, double u) const { return g(u) * std::max(0.0, baseRate(j.t0 + u) - j.target); }
+    // The time lost by u (Simpson's rule over the hold and the easing back
+    // separately; the same sums for the whole jolt as for its total).
+    double lostBy(const Jolt& j, double u) const {
+        auto simpson = [&](double a, double b) {
+            if (b <= a) return 0.0;
+            const int n = 16;
+            const double hstep = (b - a) / n;
+            double sum = dip(j, a) + dip(j, b);
+            for (int k = 1; k < n; ++k) sum += (k % 2 ? 4.0 : 2.0) * dip(j, a + k * hstep);
+            return sum * hstep / 3.0;
+        };
+        u = std::min(std::max(u, 0.0), jH + jR);
+        const double in = 0.2 * jH;  // (each piece of the shape summed on its own)
+        return simpson(0.0, std::min(u, in)) + (u > in ? simpson(in, std::min(u, jH)) : 0.0) +
+               (u > jH ? simpson(jH, u) : 0.0);
+    }
+    // One jolt: its catch (down to the jolt speed, or a little short of it:
+    // between three quarters and all of the way, in stops), and the time it
+    // loses. Its difference from the average loss is evened out over the
+    // next few seconds (A; see pace()). The loss is measured against the
+    // swing alone, so jolts never depend on one another.
+    Jolt jolt(int64_t i) const {
+        Jolt j;
+        j.t0 = joltStart(i);
+        j.target = jFps * std::exp2(0.25 * std::log2(1.0 / jFps) * joltRandom(i, 2));
+        j.lost = lostBy(j, jH + jR);
+        j.K = jK;
+        j.A = (j.lost - jLoss) / (0.75 * j.K);
+        return j;
+    }
+    // The catch-up's shape over K: eased in over the first quarter, steady,
+    // eased out over the last (h, adding up to 0.75 K), and its running total.
+    // Steady rather than a hump: the same time made up at half the peak speed.
+    static double h(double v, double K) {
+        if (v <= 0 || v >= K) return 0;
+        const double e = 0.25 * K;
+        if (v < e) return 0.5 * (1.0 - std::cos(3.141592653589793 * v / e));
+        if (v > K - e) return 0.5 * (1.0 - std::cos(3.141592653589793 * (K - v) / e));
+        return 1;
+    }
+    static double Hh(double v, double K) {
+        const double e = 0.25 * K, pi = 3.141592653589793;
+        auto rise = [&](double x) { return 0.5 * x - e / (2.0 * pi) * std::sin(pi * x / e); };  // total of the easing over x
+        if (v <= 0) return 0;
+        if (v < e) return rise(v);
+        if (v < K - e) return rise(e) + (v - e);
+        if (v < K) return rise(e) + (K - 2.0 * e) + (rise(e) - rise(K - v));
+        return 0.75 * K;
+    }
+    // Every jolt still under way at tau (its catch, or its catch-up), and
+    // how far into it tau is.
+    template <class F>
+    void eachJolt(double tau, F f) const {
+        const int64_t last = int64_t(std::floor(tau / jT)), first = int64_t(std::floor((tau - (jH + jR + jK)) / jT)) - 1;
+        for (int64_t i = first; i <= last; ++i) {
+            const double u = tau - joltStart(i);
+            if (u > 0 && u < jH + jR + jK) f(jolt(i), u);
+        }
+    }
+    double joltDip(double tau) const {
+        if (!jolting) return 0;
+        double d = 0;
+        eachJolt(tau, [&](const Jolt& j, double u) { d += dip(j, u); });
+        return d;
+    }
+    double joltCatchUp(double tau) const {
+        if (!jolting) return 0;
+        double c = 0;
+        eachJolt(tau, [&](const Jolt& j, double u) { c += j.A * h(u - jH - jR, j.K); });
+        return c;
+    }
+    // How far ahead of the camera's average speed the jolts have put the
+    // action by tau. Each slot of time is owed an average jolt's loss (spread
+    // evenly over the slot); its jolt loses its own, and its correction
+    // pays the difference: once all three are done, they cancel.
+    double joltAhead(double tau) const {
+        if (!jolting) return 0;
+        double e = 0;
+        const int64_t last = int64_t(std::floor(tau / jT));
+        const int64_t first = int64_t(std::floor((tau - (jT + jH + jR + jK)) / jT)) - 1;
+        for (int64_t i = first; i <= last; ++i) {
+            const double slot = std::min(std::max((tau - double(i) * jT) / jT, 0.0), 1.0);
+            double x = jLoss * slot;
+            const double u = tau - joltStart(i);
+            if (u > 0) {
+                const Jolt j = jolt(i);
+                x += -lostBy(j, u) + j.A * Hh(u - jH - jR, j.K);
+            }
+            e += x;
+        }
+        return e - jBias;
     }
 };
 
-CrankModel crankModel(const Crank& ck) {
+// The jolts put the action a little ahead or behind for a while (each slot
+// is owed its loss before or after the jolt in it takes it). On average that
+// is taken off, so the action stays centred: with Keep Length on the edit,
+// with True Speed on the camera's average speed from Start Frame.
+// With True Speed the holds change the camera's average speed (slow holds
+// last longer in its time than fast ones): what they gain or lose on
+// average, per frame. (Only for showing how fast the shot plays; the timing
+// itself adds up the real holds from Start Frame.)
+void finishHolds(CrankModel& m) {
+    if (!m.holding || m.keep) return;
+    // (Holds differ a lot, a long slow one gaining a hundred frames, so the
+    // average needs many.)
+    double sum = 0;
+    const int k = 4096;
+    for (int i = 0; i < k; ++i) sum += m.holdTotal(i + 1000000);
+    m.holdMeanShift = sum / (k * m.hT);
+    m.hMemo.clear();
+}
+
+void setJoltBias(CrankModel& m) {
+    if (!m.jolting) return;
+    m.jBias = 0;
+    const int slots = 96, per = 12;
+    double sum = 0;
+    for (int i = 0; i < slots; ++i)
+        for (int k = 0; k < per; ++k) sum += m.joltAhead((double(i) + (k + 0.5) / per) * m.jT);
+    m.jBias = sum / (slots * per);
+}
+
+CrankModel buildCrankModel(const Crank& ck) {
     CrankModel m;
     const double normal = std::max(double(ck.normal), 1.0);
     double lo = std::max(double(ck.slowest), 0.5) / normal, hi = std::max(double(ck.fastest), 0.5) / normal;
+    if (ck.keepLength) hi = std::max(lo, 1.0);  // (worked out below)
     if (hi < lo) std::swap(lo, hi);
-    if (!ck.on || (std::fabs(lo - 1.0) < 1e-6 && std::fabs(hi - 1.0) < 1e-6)) return m;
+    const bool jolts = ck.jolts > 0.f;
+    if (!ck.on || (std::fabs(lo - 1.0) < 1e-6 && std::fabs(hi - 1.0) < 1e-6 && !jolts)) return m;
     m.on = true;
+    if (jolts) {
+        m.jolting = true;
+        m.jFps = std::min(std::max(double(ck.joltFps), 2.0), normal) / normal;
+        m.jT = normal / std::min(double(ck.jolts), std::min(6.0, normal / 2.0));
+        // The catch lasts about one frame of film, the recovery about
+        // joltRecovery frames. In real time both are longer, by how slowly
+        // the film goes by then: the jolt speed (half way back, on average,
+        // for the recovery), plus, with Keep Length, the making up of earlier
+        // jolts' lost time, which goes on underneath (on average, what a
+        // jolt loses per slot).
+        const double rec = std::max(double(ck.joltRecovery), 0.25);
+        double catchUp = 0;
+        for (int it = 0; it < (ck.keepLength ? 8 : 1); ++it) {
+            m.jH = 1.0 / (m.jFps + catchUp);
+            m.jR = rec / (0.5 * (m.jFps + 1.0) + catchUp);
+            catchUp = (1.0 - m.jFps) * (0.9 * m.jH + 0.5 * m.jR) / m.jT;
+        }
+        // Jolts closer together than they last: each gets at most most of its
+        // slot, so two catches never overlap. The recovery is cut first; the
+        // catch must still last a frame of film to show, so when there's no
+        // room for that the camera can't get as slow: frequent jolts are
+        // shallower, as they would be for a real hand.
+        const double room = 0.8 * m.jT;
+        if (m.jH + m.jR > room) {
+            m.jR = std::min(m.jR, 0.4 * room);
+            m.jH = room - m.jR;
+            m.jFps = std::min(std::max(m.jFps, 1.0 / m.jH), 1.0);
+        }
+        // A jolt's difference from the average loss is evened out over two
+        // seconds, or three slots if the jolts are rarer than that.
+        m.jK = std::max(2.0 * normal, 3.0 * m.jT);
+
+        m.jSeed = mix64(uint64_t(ck.seed) ^ 0x4A4F4C54ull);  // ("JOLT": its own pattern, apart from the swing's)
+    }
+    // What an average jolt loses: the speed it drops by (from the swing's
+    // average to the average catch: each goes a random part of the way to
+    // the jolt speed), over the catch's shape (a fifth eased in, held, eased
+    // back: 0.9 of the catch, half the recovery).
+    const double shape = jolts ? 0.9 * m.jH + 0.5 * m.jR : 0.0;
+    double avgTarget = 0;
+    if (jolts) {
+        const double k = 0.25 * std::log2(1.0 / m.jFps);  // a catch's target is jFps * 2^(k r), r in 0..1
+        avgTarget = k > 1e-9 ? m.jFps * (std::exp2(k) - 1.0) / (k * std::log(2.0)) : m.jFps;
+    }
+    double mid = 0.5 * (lo + hi);
+    if (ck.keepLength) {
+        // Keep Length: the camera runs as far over normal speed at the top of
+        // its swing as under at the bottom, so its average is normal. Slowest
+        // stays; Fastest follows. The jolts' lost time is made up in the
+        // action instead (each jolt's whole loss, over the next few seconds):
+        // a catch stalls the camera for a good part of a second, and making
+        // that up in the swing would need it to run at three times normal
+        // speed, darkening the whole shot.
+        mid = 1.0;
+        if (lo > mid) lo = mid;  // (a Slowest above normal: no swing)
+        hi = 2.0 * mid - lo;
+    }
+    m.hi = hi;
+    m.lo = lo;
+    m.mid = mid;
+    m.keep = ck.keepLength;
+    m.normalFps = normal;
+    if (ck.holds > 0.f && hi > lo + 1e-6) {
+        // A hold every hT frames of the camera's time on average (at most one
+        // every two seconds' worth: a hold needs room to settle).
+        m.holding = true;
+        m.hT = std::max(60.0 * normal / double(ck.holds), 2.0 * normal);
+        m.hLen = std::max(double(ck.holdLength), 2.0);
+        m.hSeed = mix64(uint64_t(ck.seed) ^ 0x484F4C44ull);  // ("HOLD")
+    }
+    // True Speed: a jolt's lost time stays lost; only its difference from
+    // the average is evened out. Keep Length: all of it is made up.
+    if (jolts && !ck.keepLength) m.jLoss = std::max(0.0, mid - avgTarget) * shape;
+    if (std::fabs(hi - lo) < 1e-9) {  // no swing: a steady camera, perhaps with jolts
+        for (int i = 0; i < kCrankWaves; ++i) m.c[i] = m.w[i] = m.ph[i] = 0.0;
+        m.c0 = mid;
+        m.mean = mid - (jolts ? m.jLoss / m.jT : 0.0);
+        finishHolds(m);
+        setJoltBias(m);
+        return m;
+    }
     const double twoPi = 6.283185307179586;
     const double R = std::min(std::max(double(ck.randomness), 0.0), 1.0);
     const double cycle = std::max(double(ck.cycle), 2.0);
@@ -1103,16 +1619,11 @@ CrankModel crankModel(const Crank& ck) {
     }
     for (int i = 0; i < kCrankWaves; ++i)
         m.ph[i] = double(mix64(mix64(ck.seed) + uint64_t(i) * 977u) >> 11) / 9007199254740992.0 * twoPi;
-    double m2 = 0;  // the average of u^2
-    for (int i = 0; i < kCrankWaves; ++i) m2 += 0.5 * m.c[i] * m.c[i];
-    const double mid = 0.5 * (lo + hi);
     m.a = 0.5 * (hi - lo);
-    // Bow the swing so the average speed is normal: more time a little fast,
-    // with deeper dips (or the other way round). Only as far as keeps "more
-    // swing" meaning "faster" all the way; past that the average moves.
-    if (lo < 1.0 && hi > 1.0) m.b = std::min(std::max((mid - 1.0) / (1.0 - m2), -0.5 * m.a), 0.5 * m.a);
-    m.c0 = mid - m.b;
-    m.mean = m.c0 + m.b * m2;
+    m.b = 0;  // (a straight swing: the average is the middle, as a hand gives it)
+    m.c0 = mid;
+    // The film's average speed: the swing's, less what the jolts lose.
+    m.mean = mid - (jolts ? m.jLoss / m.jT : 0.0);
     // rate - mean = a u + b (u^2 - m2), multiplied out into cosines.
     const double tooSlow = twoPi / 3000.0;  // a wave this slow is as good as a constant
     auto term = [&](double amp, double om, double phase) {
@@ -1135,39 +1646,173 @@ CrankModel crankModel(const Crank& ck) {
             term(m.b * m.c[i] * m.c[j], m.w[i] - m.w[j], m.ph[i] - m.ph[j]);
         }
     }
+    finishHolds(m);
+    setJoltBias(m);
     return m;
 }
 
 }  // namespace
 
+bool sameCrank(const Crank& a, const Crank& b) {
+    return a.on == b.on && a.slowest == b.slowest && a.fastest == b.fastest && a.normal == b.normal &&
+           a.cycle == b.cycle && a.randomness == b.randomness && a.jolts == b.jolts && a.joltFps == b.joltFps &&
+           a.joltRecovery == b.joltRecovery && a.seed == b.seed && a.keepLength == b.keepLength &&
+           a.holds == b.holds && a.holdLength == b.holdLength;
+}
+// Working the crank out (jolts especially) takes a few milliseconds, and
+// every frame asks about the same one several times: each thread keeps the
+// last few it was asked about.
+const CrankModel& crankModel(const Crank& c) {
+    const int kKeep = 4;
+    thread_local Crank key[kKeep];
+    thread_local CrankModel model[kKeep];
+    thread_local bool have[kKeep] = {};
+    thread_local int next = 0;
+    for (int i = 0; i < kKeep; ++i)
+        if (have[i] && sameCrank(key[i], c)) return model[i];
+    const int i = next;
+    next = (next + 1) % kKeep;
+    model[i] = buildCrankModel(c);
+    key[i] = c;
+    have[i] = true;
+    return model[i];
+}
+
+double crankFastestUsed(const Crank& c) {
+    const CrankModel& m = crankModel(c);
+    return m.on ? m.hi * std::max(double(c.normal), 1.0) : double(c.fastest);
+}
+
 double crankRate(const Crank& c, double tau) {
-    const CrankModel m = crankModel(c);
+    const CrankModel& m = crankModel(c);
     return m.on ? m.rate(tau) : 1.0;
 }
 
+double crankPace(const Crank& c, double tau) {
+    const CrankModel& m = crankModel(c);
+    return m.on ? m.pace(tau) : 1.0;
+}
+
 double crankMean(const Crank& c) {
-    const CrankModel m = crankModel(c);
-    return m.on ? m.mean : 1.0;
+    const CrankModel& m = crankModel(c);
+    return m.on ? m.mean + m.holdMeanShift : 1.0;
+}
+
+double crankHoldFps(const Crank& c, double tau) {
+    const CrankModel& m = crankModel(c);
+    if (!m.on || !m.holding) return 0.0;
+    const CrankModel::Hold& h = m.hold(int64_t(std::floor(tau / m.hT)));
+    for (int k = 0; k < h.parts; ++k)
+        if (CrankModel::partW(h.p[k], tau - h.p[k].t0) > 0.5) return h.p[k].H * m.normalFps;
+    return 0.0;
 }
 
 double crankReach(const Crank& c) {
-    const CrankModel m = crankModel(c);
+    const CrankModel& m = crankModel(c);
     return m.on ? m.reach() : 0.0;
 }
 
 double crankTime(const Crank& c, double n) {
-    const CrankModel m = crankModel(c);
-    if (!m.on || m.n == 0) return n;
+    const CrankModel& m = crankModel(c);
+    if (!m.on) return n;
+    // True speed: the action runs at the camera's average speed from `start`
+    // on (and back), not at normal speed. Around that it swings just as with
+    // Keep Length, so a swing that balances around normal is no different.
+    const bool trueSpeed = !c.keepLength && std::isfinite(c.start);
+    if (trueSpeed) n = c.start + (n - c.start) / m.mean;
+    if (m.n == 0 && !m.jolting && !m.holding) return n;
     // Frame n is taken when the crank has turned n frames' worth:
-    // tau + ahead(tau) = n. That only ever rises, and tau is within reach of n.
-    const double reach = m.reach();
-    double lo = n - reach - 1e-6, hi = n + reach + 1e-6;
+    // tau + ahead(tau) = n (with True Speed, plus what the holds have gained
+    // since Start Frame). That only ever rises.
+    auto turned = [&](double tau) {
+        return tau + m.ahead(tau) + (trueSpeed && m.holding ? m.holdShift(c.start, tau) / m.mean : 0.0);
+    };
+    const double reach = m.reach() + 1e-6;
+    double lo = n - reach, hi = n + reach;
+    // (The holds can take True Speed further from n than that: widen.)
+    for (int it = 0; it < 40 && turned(lo) > n; ++it) lo -= (hi - lo);
+    for (int it = 0; it < 40 && turned(hi) < n; ++it) hi += (hi - lo);
     for (int it = 0; it < 60; ++it) {
         const double mid = 0.5 * (lo + hi);
-        if (mid + m.ahead(mid) < n) lo = mid;
+        if (turned(mid) < n) lo = mid;
         else hi = mid;
     }
     return 0.5 * (lo + hi);
+}
+
+struct FrameBlend::Impl {
+    int encoding = 0;
+    Image first;       // the first frame, as it came (the answer if it is the only one)
+    float firstWeight = 0;
+    Image sum;         // linear light, weighted
+    double total = 0;
+    int count = 0;
+
+    // Adds `f` (encoded) times `w` into the sum, in linear light.
+    void accumulate(const Image& f, float w) {
+        if (sum.empty()) sum = Image(f.w, f.h);
+        const Curve& cv = curveFor(encoding);
+        const int enc_ = encoding;
+        parallelFor(f.h, [&](int y) {
+            const float* p = f.row(y);
+            float* q = sum.row(y);
+            for (int x = 0; x < f.w * 4; x += 4) {
+                for (int c = 0; c < 3; ++c) {
+                    const float l = dec(cv, p[x + c], enc_);
+                    if (std::isfinite(l)) q[x + c] += w * l;
+                }
+                if (std::isfinite(p[x + 3])) q[x + 3] += w * p[x + 3];
+            }
+        });
+        total += w;
+    }
+};
+
+FrameBlend::FrameBlend(int encoding) : d(new Impl) { d->encoding = encoding; }
+FrameBlend::~FrameBlend() = default;
+
+void FrameBlend::add(Image&& frame, float weight) {
+    Impl& m = *d;
+    if (frame.empty() || !(weight > 0.f)) return;
+    if (m.count > 0) {
+        const Image& ref = m.first.empty() ? m.sum : m.first;
+        if (frame.w != ref.w || frame.h != ref.h) return;
+    }
+    ++m.count;
+    if (m.count == 1) {
+        m.first = std::move(frame);
+        m.firstWeight = weight;
+        return;
+    }
+    if (!m.first.empty()) {  // a second frame: now it is a blend
+        m.accumulate(m.first, m.firstWeight);
+        m.first = Image();
+    }
+    m.accumulate(frame, weight);
+}
+
+bool FrameBlend::finish(Image& out, bool* linear) {
+    Impl& m = *d;
+    if (linear) *linear = false;
+    if (m.count == 0) return false;
+    if (m.count == 1) {
+        out = std::move(m.first);
+        return true;
+    }
+    const float inv = float(1.0 / m.total);
+    const Curve& cv = curveFor(m.encoding);
+    const int enc_ = m.encoding;
+    const bool keepLinear = linear != nullptr;
+    parallelFor(m.sum.h, [&](int y) {
+        float* p = m.sum.row(y);
+        for (int x = 0; x < m.sum.w * 4; x += 4) {
+            for (int c = 0; c < 3; ++c) p[x + c] = keepLinear ? p[x + c] * inv : enc(cv, p[x + c] * inv, enc_);
+            p[x + 3] *= inv;
+        }
+    });
+    if (linear) *linear = true;
+    out = std::move(m.sum);
+    return true;
 }
 
 void blendFrames(const std::vector<const Image*>& frames, const std::vector<float>& weights,

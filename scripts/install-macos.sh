@@ -21,6 +21,8 @@ for b in "${bundles[@]}"; do
   # EriksTV used to be called DataMosh; remove the old copy so Resolve
   # doesn't load the same plugin twice.
   [ "$b" = "EriksTV.ofx.bundle" ] && sudo rm -rf "$DEST/DataMosh.ofx.bundle"
+  # Film Exposure used to be called FilmFlash (the same plugin to Resolve).
+  [ "$b" = "FilmExposure.ofx.bundle" ] && sudo rm -rf "$DEST/FilmFlash.ofx.bundle"
   sudo ditto "$b" "$DEST/$b"
   # Downloaded files are quarantined by macOS; Resolve would refuse to load them.
   sudo xattr -dr com.apple.quarantine "$DEST/$b" 2>/dev/null || true

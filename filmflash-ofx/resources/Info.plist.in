@@ -5,13 +5,13 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>English</string>
   <key>CFBundleExecutable</key>
-  <string>FilmFlash.ofx</string>
+  <string>FilmExposure.ofx</string>
   <key>CFBundleIdentifier</key>
-  <string>com.lumpy.FilmFlash</string>
+  <string>com.lumpy.FilmExposure</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>FilmFlash</string>
+  <string>Film Exposure</string>
   <key>CFBundlePackageType</key>
   <string>BNDL</string>
   <key>CFBundleShortVersionString</key>
