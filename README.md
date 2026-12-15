@@ -564,6 +564,19 @@ player is the clip's own shape, as tall as the room allows, so a 4:3 or
 a portrait clip has no black bars beside it. When a project has both a
 master and an open-matte version, a grab from either also takes the
 same frame from the other, so one click gives both stills. **0** grabs a still from the keyboard, the way the camera button does.
+
+The scissors in the transport clip. **I** sets an in point and **O**
+an out point at the frame on screen (Shift+I and Shift+O jump back to
+them, **X** clears); the range shows on the scrub bar, and a row under
+the transport says the in, the out and the length. **To Convert** (or
+**E**, or the scissors) sends that range to the Convert tab as a clip
+of its own: it sits in the Sources list marked **clip**, with its in
+and out, and is made at whatever preset, size and bitrate the tab is
+set to, named after its range (`Film_master_00.01.02.05-00.01.09.00_ig.mp4`).
+Mark another range and send it again: three ranges from one master
+queue as three clips, each cut to its own in and out, and the size
+estimate counts only what they span. The Trim fields on the Convert
+tab then apply to the sources that are not clips.
 On the project page the master print's player stays put while the
 page refreshes behind it, and its **Convert** button opens the Convert
 tab with the master as the source. The app's player is a bare

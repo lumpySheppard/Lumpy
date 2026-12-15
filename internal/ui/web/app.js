@@ -113,6 +113,7 @@ const ICON = {
   wand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20l10-10M14 4l1 2M19 9l2 1M17 3l-1 3M20 6l-3 1M12 6l1.5 1.5"/></svg>',
   download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M4 19h16"/></svg>',
   target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>',
+  scissors: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"/></svg>',
 };
 const COLORS = { purple: "#a855f7", blue: "#3b82f6", green: "#34c759", yellow: "#f5b400", orange: "#f08a24", red: "#ff453a", pink: "#ec4899", teal: "#14b8a6", gray: "#8e8e93" };
 
@@ -2315,7 +2316,8 @@ function updateJob(el, j) {
     else if (b && j.kind === "convert") b.onclick = () => {
       // The same sources, preset and options back in the Convert form.
       const pr = j.params || {};
-      S.convert = { ...S.convert, sources: (pr.sources || []).map((src) => ({ src, name: /^https?:\/\//i.test(src) ? src : src.split("/").pop(), link: /^https?:\/\//i.test(src) })), preset: pr.preset || S.convert.preset, dest: pr.dest || "", opts: { ...S.convert.opts, ...(pr.options || {}) } };
+      const items = pr.items && pr.items.length ? pr.items : (pr.sources || []).map((src) => ({ src }));
+      S.convert = { ...S.convert, sources: items.map((it) => { const src = it.src, link = /^https?:\/\//i.test(src), row = { src, name: link ? src : src.split("/").pop(), link }; if (it.start || it.end) { row.clip = true; row.start = +it.start || 0; row.end = +it.end || 0; row.tcIn = String(it.start || 0); row.tcOut = String(it.end || 0); row.tag = it.tag || ""; } return row; }), preset: pr.preset || S.convert.preset, dest: pr.dest || "", opts: { ...S.convert.opts, ...(pr.options || {}) } };
       toggleActivity(false);
       S.tab = "convert"; S.project = null; localSet("tab", S.tab); render();
       toast("Convert form filled in from that job. Check it and press Convert.");
@@ -2425,9 +2427,10 @@ async function renderConvert() {
   const isBitrate = !!BITRATE[preset.id];
   const mbps = o.bitrate > 0 ? o.bitrate : BITRATE[preset.id] || 0;
   // The estimate: media seconds across the sources × (video + sound).
-  const secs = c.sources.reduce((a, x) => a + ((x.info && (x.info.duration || x.info.durationMs / 1000)) || 0), 0);
+  const secs = c.sources.reduce((a, x) => a + srcSecs(x), 0);
   const akb = preset.id === "youtube" ? 320 : preset.id === "instagram" ? 192 : preset.id === "mp4-small" ? 128 : 256;
   const estimate = isBitrate && secs > 0 ? (mbps * 1000 + (o.mute ? 0 : akb)) * 1000 / 8 * secs : 0;
+  const clips = c.sources.filter((x) => x.clip).length;
   const hasLink = c.sources.some((x) => x.link), hasFile = c.sources.some((x) => !x.link);
   const images = c.sources.filter((x) => !x.link && isImageName(x.name)).length;
   const sizes = [[0, "Original size"], [2160, "Up to 2160p (4K)"], [1080, "Up to 1080p"], [720, "Up to 720p"], [480, "Up to 480p"]];
@@ -2446,7 +2449,7 @@ async function renderConvert() {
       <div class="cv-sec"><div class="cv-title">Sources <span class="count">${c.sources.length || ""}</span></div>
         <div class="cv-sources" id="cv-sources">${c.sources.length ? c.sources.map((x, i) => `<div class="cv-src ${x.link ? "link" : ""}">
           ${x.link ? (x.info && x.info.thumbnail ? `<img class="cv-thumb" src="${esc(x.info.thumbnail)}" alt="">` : `<span class="cv-ico">${ICON.globe}</span>`) : `<span class="cv-ico">${isImageName(x.name) ? ICON.image || ICON.film : ICON.film}</span>`}
-          <div class="cv-meta"><b>${esc(x.info && x.info.title ? x.info.title : x.name)}</b><small>${srcMeta(x)}</small></div>
+          <div class="cv-meta"><b>${x.clip ? `<span class="cv-cliptag">${ICON.scissors}clip</span>` : ""}${esc(x.info && x.info.title ? x.info.title : x.name)}</b><small>${srcMeta(x)}</small></div>
           <button class="icon-btn" data-cv-drop="${i}" title="Remove">${ICON.x}</button></div>`).join("") : `<div class="cv-empty">${ICON.film}<span>No sources yet. Add files, or paste a link.</span></div>`}</div>
         ${(() => { const pf = convertProjectFiles(); if (!pf || !pf.total) return ""; return `<div class="cv-ready"><span class="cv-ready-title">${ICON.clapper}${esc(pf.project.name)}</span>${pf.files.length ? pf.files.map((f) => `<button class="chip" data-cv-ready="${esc(f.path)}" title="${esc(f.path)}">${ICON.plus}<b>${esc(f.label)}</b> ${esc(f.name)}${f.meta && f.meta.width ? ` <small>${f.meta.width}×${f.meta.height}</small>` : ""}</button>`).join("") + (pf.files.length > 1 ? `<button class="chip" id="cv-ready-all">${ICON.plus}All ${pf.files.length}</button>` : "") : `<span class="hint">master print in the list</span>`}</div>`; })()}
         <div class="cv-add">
@@ -2466,7 +2469,7 @@ async function renderConvert() {
           ${kind === "image" ? `<label class="select"><select class="plain" data-cv-opt="maxEdge">${edges.map(([v, l]) => `<option value="${v}" ${+o.maxEdge === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
           ${isBitrate ? `<label class="cv-q" title="Video bitrate. Instagram and YouTube re-encode what you upload, so give them more than they will keep: 10 to 15 Mb/s at 1080p is plenty">Bitrate <input type="range" min="1" max="60" step="0.5" data-cv-opt="bitrate" value="${mbps}"><b id="cv-qv">${mbps} Mb/s</b></label>` : ""}
           ${!isBitrate && preset.id !== "remux" && preset.id !== "png" && preset.id !== "wav" && preset.id !== "gif" && !preset.id.startsWith("prores") ? `<label class="cv-q" title="Higher is better and bigger">Quality <input type="range" min="30" max="100" step="1" data-cv-opt="quality" value="${o.quality}"><b id="cv-qv">${o.quality}</b></label>` : ""}
-          ${kind !== "image" ? `<span class="cv-trim"><label>Trim</label><input class="path-input" data-cv-opt="start" placeholder="start · 0:00" value="${esc(o.start)}" size="9"><span>to</span><input class="path-input" data-cv-opt="end" placeholder="end" value="${esc(o.end)}" size="9"></span>` : ""}
+          ${kind !== "image" && !(clips && clips === c.sources.length) ? `<span class="cv-trim" title="${clips ? "Clips cut in the player keep their own in and out; this trim applies to the other sources" : "Start and end: seconds, h:mm:ss, or a timecode"}"><label>Trim${clips ? " (others)" : ""}</label><input class="path-input" data-cv-opt="start" placeholder="start · 0:00" value="${esc(o.start)}" size="9"><span>to</span><input class="path-input" data-cv-opt="end" placeholder="end" value="${esc(o.end)}" size="9"></span>` : ""}
           ${kind === "video" && preset.id !== "remux" && preset.id !== "gif" ? `<label class="select" title="How colour is handled. A Mac shows a file by its tags: a Resolve master in Rec.709 Gamma 2.4 is tagged 1-2-1 and shown as graded; an H.264 gets Apple's 1.961 curve and its shadows lift, and Instagram strips tags so phones do the same. Rec.709-A bakes the 2.4 → 1.961 compensation into the pixels and tags 1-1-1, so it looks like the master wherever that curve is applied. Automatic does that for H.264 and H.265 when the source's transfer is unspecified, copies the tags for ProRes, and leaves a source already tagged 1-1-1 alone."><select class="plain" data-cv-opt="colour">${[["", isBitrate ? "Colour: automatic (Rec.709-A for a 2.4 master)" : "Colour: automatic (copy the source's tags)"], ["709a", "Colour: Rec.709-A, bake 2.4 → 1.961, tag 1-1-1"], ["copy", "Colour: copy the source's tags, pixels untouched"], ["tag111", "Colour: tag 1-1-1 only, pixels untouched"]].map(([v, l]) => `<option value="${v}" ${(o.colour || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
           ${kind === "video" ? `<label class="switch">Mute <input type="checkbox" data-cv-opt="mute" ${o.mute ? "checked" : ""}></label>` : ""}
           ${isBitrate ? `<label class="switch" title="On: the encoder is tuned to keep film grain as grain (slower, and grain costs bits). Off: a little smaller, grain turns to mush">Keep film grain <input type="checkbox" data-cv-opt="smooth" data-cv-invert="1" ${o.smooth ? "" : "checked"}></label>` : ""}
@@ -2497,7 +2500,7 @@ function renderConvertEstimate() {
   const c = S.convert, preset = (CV.presets || []).find((p) => p.id === c.preset) || {};
   const BITRATE = { instagram: 12, youtube: 16, mp4: 16, "mp4-small": 5, hevc: 10 };
   const mbps = c.opts.bitrate > 0 ? c.opts.bitrate : BITRATE[preset.id] || 0;
-  const secs = c.sources.reduce((a, x) => a + ((x.info && (x.info.duration || x.info.durationMs / 1000)) || 0), 0);
+  const secs = c.sources.reduce((a, x) => a + srcSecs(x), 0);
   const akb = preset.id === "youtube" ? 320 : preset.id === "instagram" ? 192 : preset.id === "mp4-small" ? 128 : 256;
   const est = secs > 0 ? (mbps * 1000 + (c.opts.mute ? 0 : akb)) * 1000 / 8 * secs : 0;
   el.innerHTML = (est ? `≈ <b>${bytes(est)}</b> for ${duration(secs)} of material at ${mbps} Mb/s` : "") + (preset.id === "instagram" ? " · Rec.709-A: the output looks like the master on Apple screens and on Instagram" : "");
@@ -2542,10 +2545,17 @@ async function convertFromProject(addFile) {
   };
   await load();
 }
+// srcSecs is how much media a source puts into the estimate: a clip
+// its own span, anything else the whole file.
+function srcSecs(x) {
+  if (x.clip) return Math.max(0, x.end - x.start);
+  return (x.info && (x.info.duration || x.info.durationMs / 1000)) || 0;
+}
 // srcMeta is the second line of a source row: where it is and what
 // the probe found.
 function srcMeta(x) {
   const i = x.info || {};
+  if (x.clip) return `${esc(x.tcIn)} → ${esc(x.tcOut)} · ${duration(x.end - x.start)}` + (i.width ? ` · ${i.width}×${i.height}${i.fps ? " · " + Math.round(i.fps * 100) / 100 + " fps" : ""}` : "") + ` · ${esc(x.src)}`;
   if (x.link) {
     const bits = [i.site, i.duration ? duration(i.duration) : "", i.height ? i.height + "p" : "", i.bytes ? bytes(i.bytes) : ""].filter(Boolean);
     return esc(x.src) + (x.info ? " · " + bits.join(" · ") : x.probing ? " · reading…" : "");
@@ -2641,7 +2651,7 @@ function wireConvert() {
     if (dest) c.dest = dest.value;
     const b = $("#cv-go"); b.disabled = true;
     try {
-      const r = await api("/api/convert", { method: "POST", body: { sources: c.sources.map((x) => x.src), preset: c.preset, dest: c.dest.trim(), options: c.opts } });
+      const r = await api("/api/convert", { method: "POST", body: { items: c.sources.map((x) => x.clip ? { src: x.src, start: String(x.start), end: String(x.end), tag: x.tag } : { src: x.src }), preset: c.preset, dest: c.dest.trim(), options: c.opts } });
       toast(`Started · job ${r.job}`);
       c.sources = [];
       renderConvert();
@@ -2984,14 +2994,15 @@ function playerHTML(stream, m, file, clip) {
       <button class="icon-btn" data-pl="fwd" title="Forward, faster each press (L)"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 6v12l9-6zM2 6v12l9-6z"/></svg></button>
       <button class="icon-btn" data-pl="next" title="Next clip (→)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button>
       <span class="tc" id="pl-tc" title="Timecode · frame">${rate && m.timecode ? esc(m.timecode) : "00:00:00:00"}</span>
-      <input type="range" class="scrub" id="pl-scrub" min="0" max="1000" value="0" step="1">
+      <span class="scrub-wrap"><input type="range" class="scrub" id="pl-scrub" min="0" max="1000" value="0" step="1"><span class="pl-marks" hidden><i class="mk-span"></i><i class="mk in" title="In (I)"></i><i class="mk out" title="Out (O)"></i></span></span>
       <span class="tc dur" id="pl-dur">${m && m.durationMs ? esc(dur(m.durationMs)) : "—"}</span>
       <span class="speed" id="pl-speed" title="Speed ([ and ])">1×</span>
       <button class="icon-btn" data-pl="mute" title="Mute (M)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6"/></svg></button>
       ${clip ? `<button class="icon-btn" data-pl="grab" title="Grab a still of this frame, full size (0)">${ICON.camera}</button><button class="btn small fmt-btn" data-pl="fmt" title="What the camera writes: PNG is lossless, JPEG is a fraction of the size and much quicker. Click to switch; the quality is in Settings → Clips">${stillFormat() === "jpeg" ? "JPG" : "PNG"}</button><button class="btn small stills-btn" data-pl="stills" title="Stills grabbed from this clip" hidden>Stills <b>0</b></button>` : ""}
+      ${file ? `<button class="icon-btn" data-pl="clip" title="Clip: I sets the in point, O the out, then this sends the range to Convert">${ICON.scissors}</button>` : ""}
       ${native && file ? `<button class="icon-btn" data-pl="qt" title="Open in QuickTime Player">${ICON.clapper}</button>` : ""}
       <button class="icon-btn" data-pl="full" title="Fill the screen (F)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-    </div><div class="stills" id="pl-stills" hidden></div></div>`;
+    </div><div class="cliprow" id="pl-clip" hidden></div><div class="stills" id="pl-stills" hidden></div></div>`;
 }
 // A player backend: the page's own <video>, or the app's AVPlayer laid
 // over the page (player.swift). The transport drives either through
@@ -3140,7 +3151,7 @@ function wirePlayer(m) {
   const setSpeed = (x) => { speed = Math.max(0.25, Math.min(8, x)); speedText(); if (playing() && !rev) B.play(dir * speed); };
   const nav = fileNav;
   B.ontick = show;
-  B.onready = (info) => { if (info.width && info.height) box.style.setProperty("--ar", `${info.width} / ${info.height}`); if (info.fps && !(m && m.frameRate)) rate = info.fps; if (!m || !m.durationMs) $("#pl-dur").textContent = dur((info.duration || 0) * 1000); show(); };
+  B.onready = (info) => { if (info.width && info.height) box.style.setProperty("--ar", `${info.width} / ${info.height}`); if (info.fps && !(m && m.frameRate)) rate = info.fps; if (!m || !m.durationMs) $("#pl-dur").textContent = dur((info.duration || 0) * 1000); show(); if (B.onclipready) B.onclipready(); };
   B.onclick = (n) => { if (n >= 2) box.querySelector("[data-pl=full]").click(); else if (playing()) pause(); else play(1); };
   scrub.oninput = () => { if (B.duration) { stopRev(); B.seek((scrub.value / 1000) * B.duration, true); } };
   scrub.onchange = () => { if (B.duration) B.seek((scrub.value / 1000) * B.duration); };
@@ -3155,6 +3166,7 @@ function wirePlayer(m) {
   muteBtn.onclick = mute;
   const qt = box.querySelector("[data-pl=qt]"); if (qt) qt.onclick = () => { pause(); nativeCall("quicktime", { path: box.dataset.local }); };
   wireStills(box, B, () => { pause(); const f = Math.round((B.time || 0) * rate); return { tc: tcString(startFrames + f, rate), frame: f }; }, (f) => { pause(); B.seek(f / rate); });
+  const clip = wireClip(box, B, () => rate, () => startFrames);
   box.querySelector("[data-pl=full]").onclick = () => B.fullscreen(box);
   const keys = (e) => {
     if (!box.isConnected) { document.removeEventListener("keydown", keys); return; }
@@ -3173,6 +3185,10 @@ function wirePlayer(m) {
     else if (k === "]") setSpeed(speed * 2);
     else if (k === "m") mute();
     else if (k === "0") { const g = box.querySelector("[data-pl=grab]"); if (!g || g.disabled) return; g.click(); }
+    else if (k === "i" && clip) { if (e.shiftKey) clip.go("in"); else clip.mark("in"); }
+    else if (k === "o" && clip) { if (e.shiftKey) clip.go("out"); else clip.mark("out"); }
+    else if (k === "x" && clip) clip.clear();
+    else if (k === "e" && clip) clip.send();
     else if (k === "f") B.fullscreen(box);
     else if (k === "escape" && box.classList.contains("fill")) B.fullscreen(box);
     else return;
@@ -3181,6 +3197,73 @@ function wirePlayer(m) {
   document.addEventListener("keydown", keys);
   speedText();
   show();
+}
+
+// wireClip is the scissors in the transport: I and O set an in and an
+// out point (Shift+I and Shift+O jump to them, X clears), the range
+// shows on the scrub bar, and the scissors (or E) sends that range to
+// Convert as a clip of its own, to be made at whatever preset and
+// size the Convert tab is set to. Several ranges from one file queue
+// as several clips.
+function wireClip(box, B, rateOf, startOf) {
+  const btn = box.querySelector("[data-pl=clip]"), row = box.querySelector("#pl-clip"), marks = box.querySelector(".pl-marks");
+  if (!btn || !row || !marks) return null;
+  const st = { in: null, out: null };
+  const tc = (t) => tcString(startOf() + Math.round(t * rateOf()), rateOf());
+  const draw = () => {
+    const dur = B.duration || 0;
+    const has = st.in !== null || st.out !== null;
+    marks.hidden = !has || !dur;
+    row.hidden = !has;
+    btn.classList.toggle("on", has);
+    if (!has) { row.innerHTML = ""; return; }
+    const a = st.in ?? 0, b = st.out ?? dur;
+    if (dur) {
+      marks.querySelector(".mk.in").style.left = `${(a / dur) * 100}%`;
+      marks.querySelector(".mk.out").style.left = `${(b / dur) * 100}%`;
+      marks.querySelector(".mk-span").style.left = `${(Math.min(a, b) / dur) * 100}%`;
+      marks.querySelector(".mk-span").style.width = `${(Math.abs(b - a) / dur) * 100}%`;
+    }
+    const ok = b > a;
+    row.innerHTML = `<span class="clip-pt" data-clip-go="in" title="Go to the in point (Shift+I)"><small>In</small><b>${st.in === null ? "start" : tc(a)}</b></span><span class="hint">→</span><span class="clip-pt" data-clip-go="out" title="Go to the out point (Shift+O)"><small>Out</small><b>${st.out === null ? "end" : tc(b)}</b></span><span class="hint clip-len">${ok ? duration(b - a) : "out is before in"}</span>
+      <span class="right"><button class="btn small primary" data-clip-send ${ok ? "" : "disabled"}>${ICON.wand}To Convert (E)</button><button class="btn small" data-clip-clear title="Clear the in and out points (X)">${ICON.x}Clear</button></span>`;
+    for (const el of row.querySelectorAll("[data-clip-go]")) el.onclick = () => go(el.dataset.clipGo);
+    row.querySelector("[data-clip-send]").onclick = send;
+    row.querySelector("[data-clip-clear]").onclick = clear;
+  };
+  const mark = (which) => {
+    const t = Math.max(0, B.time || 0);
+    st[which] = Math.round(t * rateOf()) / rateOf();
+    draw();
+    toast(`${which === "in" ? "In" : "Out"} point: ${tc(st[which])}`);
+  };
+  const go = (which) => { const t = which === "in" ? st.in : st.out; if (t === null) return; B.pause(); B.seek(t); };
+  const clear = () => { st.in = st.out = null; draw(); };
+  const send = () => {
+    const dur = B.duration || 0, a = st.in ?? 0, b = st.out ?? dur;
+    if (!(b > a)) { toast("Set an in point before the out point", true); return; }
+    const path = box.dataset.local;
+    if (!path) { toast("This clip has no file LAM can hand to Convert", true); return; }
+    const n = convertAddClip(path, a, b, tc(a), tc(b));
+    toast(`Clip ${n} sent to Convert: ${tc(a)} to ${tc(b)} (${duration(b - a)})`);
+  };
+  btn.onclick = () => { if (st.in === null && st.out === null) mark("in"); else send(); };
+  B.onclipready = draw;
+  return { mark, go, clear, send, draw };
+}
+// convertAddClip queues a range of a file in the Convert tab: the same
+// source with its own in and out, named after them so three clips
+// from one master are three files.
+function convertAddClip(path, start, end, tcIn, tcOut) {
+  const c = S.convert;
+  const name = path.split("/").pop();
+  const tag = `${tcIn.replace(/[:;]/g, ".")}-${tcOut.replace(/[:;]/g, ".")}`;
+  const row = { src: path, name, link: false, start, end, tcIn, tcOut, tag, clip: true };
+  c.sources.push(row);
+  const same = c.sources.find((x) => x.src === path && x.info);
+  if (same) row.info = same.info;
+  else api("/api/convert/probe-file", { method: "POST", body: { path } }).then((info) => { for (const x of c.sources) if (x.src === path && !x.info) x.info = info; if (S.tab === "convert") renderConvert(); }).catch(() => {});
+  return c.sources.filter((x) => x.clip).length;
 }
 
 // stillFormat and stillQuality are what the camera writes, from the

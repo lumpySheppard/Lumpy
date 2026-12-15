@@ -109,6 +109,9 @@ type convertOptions struct {
 	// Start and End trim: seconds, or h:mm:ss(.ms), or a timecode.
 	Start string `json:"start"`
 	End   string `json:"end"`
+	// Tag goes into the output's name, before the preset's suffix: a
+	// clip's in and out, so clips from one source have their own names.
+	Tag string `json:"tag,omitempty"`
 	// Bitrate is the video bitrate in Mb/s for the H.264 and H.265
 	// presets (0 is the preset's own); Quality is 1 to 100 for the
 	// rest (0 is the preset's own).
@@ -131,9 +134,21 @@ type convertOptions struct {
 
 type convertRequest struct {
 	Sources []string       `json:"sources"`
+	Items   []convertItem  `json:"items"` // sources with their own trim: clips cut in the player
 	Preset  string         `json:"preset"`
 	Dest    string         `json:"dest"`
 	Options convertOptions `json:"options"`
+}
+
+// A convertItem is one source in the queue. A clip cut in the player
+// carries its own in and out, which win over the form's trim, and a
+// tag that goes into the output's name so three clips from one master
+// don't collide.
+type convertItem struct {
+	Src   string `json:"src"`
+	Start string `json:"start,omitempty"`
+	End   string `json:"end,omitempty"`
+	Tag   string `json:"tag,omitempty"`
 }
 
 // convertTools is what is installed, for the page's banner.
@@ -298,9 +313,15 @@ func (s *Server) startConvert(w http.ResponseWriter, r *http.Request) (any, erro
 	if p == nil {
 		return nil, badRequest("pick a preset")
 	}
-	var sources []string
+	var items []convertItem
 	for _, src := range req.Sources {
-		src = strings.TrimSpace(src)
+		items = append(items, convertItem{Src: src})
+	}
+	items = append(items, req.Items...)
+	var sources []string
+	var kept []convertItem
+	for _, it := range items {
+		src := strings.TrimSpace(it.Src)
 		if src == "" {
 			continue
 		}
@@ -308,7 +329,9 @@ func (s *Server) startConvert(w http.ResponseWriter, r *http.Request) (any, erro
 			if ytDlp() == "" {
 				return nil, badRequest("links need yt-dlp: in Terminal, brew install yt-dlp")
 			}
+			it.Src = src
 			sources = append(sources, src)
+			kept = append(kept, it)
 			continue
 		}
 		if p.Kind == "download" {
@@ -322,8 +345,22 @@ func (s *Server) startConvert(w http.ResponseWriter, r *http.Request) (any, erro
 		if err != nil || !fi.Mode().IsRegular() {
 			return nil, badRequest("%s is not a file Lumpy can read", src)
 		}
+		if it.Start != "" {
+			if _, ok := parseTime(it.Start); !ok {
+				return nil, badRequest("%s: the in point %q is not a time", filepath.Base(src), it.Start)
+			}
+		}
+		if it.End != "" {
+			if _, ok := parseTime(it.End); !ok {
+				return nil, badRequest("%s: the out point %q is not a time", filepath.Base(src), it.End)
+			}
+		}
+		it.Src = full
+		it.Tag = safeTag(it.Tag)
 		sources = append(sources, full)
+		kept = append(kept, it)
 	}
+	items = kept
 	if len(sources) == 0 {
 		return nil, badRequest("add a file or a link first")
 	}
@@ -342,17 +379,27 @@ func (s *Server) startConvert(w http.ResponseWriter, r *http.Request) (any, erro
 		opts.Quality = 0
 	}
 	title := fmt.Sprintf("Convert %s to %s", sourcesLabel(sources), p.Name)
+	if clips := countClips(items); clips > 0 {
+		title = fmt.Sprintf("Convert %d clip%s of %s to %s", clips, plural(clips), sourcesLabel(sources), p.Name)
+	}
 	if p.Kind == "download" {
 		title = fmt.Sprintf("Download %s", sourcesLabel(sources))
 	}
 	j := s.jobs.Start("convert", title, "", "", func(ctx context.Context, rep *job.Report) error {
 		var done, failed int
-		for i, src := range sources {
+		for i, it := range items {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			nth := fmt.Sprintf("%d of %d", i+1, len(sources))
-			out, err := s.convertOne(ctx, rep, nth, src, p, dest, opts)
+			src := it.Src
+			nth := fmt.Sprintf("%d of %d", i+1, len(items))
+			// A clip's own in and out replace the form's trim.
+			o := opts
+			if it.Start != "" || it.End != "" {
+				o.Start, o.End = it.Start, it.End
+			}
+			o.Tag = it.Tag
+			out, err := s.convertOne(ctx, rep, nth, src, p, dest, o)
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -373,12 +420,50 @@ func (s *Server) startConvert(w http.ResponseWriter, r *http.Request) (any, erro
 		return nil
 	})
 	j.mu.Lock()
-	j.Params = map[string]any{"sources": sources, "preset": p.ID, "dest": dest, "options": opts}
+	j.Params = map[string]any{"sources": sources, "items": items, "preset": p.ID, "dest": dest, "options": opts}
 	j.mu.Unlock()
 	return map[string]any{"job": j.ID}, nil
 }
 
+func countClips(items []convertItem) int {
+	n := 0
+	for _, it := range items {
+		if it.Start != "" || it.End != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// safeTag keeps a clip's tag fit for a file name.
+func safeTag(t string) string {
+	t = strings.TrimSpace(t)
+	var b strings.Builder
+	for _, r := range t {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		case r == ' ' || r == ':' || r == '/':
+			b.WriteRune('-')
+		}
+	}
+	out := b.String()
+	if len(out) > 40 {
+		out = out[:40]
+	}
+	return out
+}
+
 func sourcesLabel(sources []string) string {
+	seen := map[string]bool{}
+	var distinct []string
+	for _, s := range sources {
+		if !seen[s] {
+			seen[s] = true
+			distinct = append(distinct, s)
+		}
+	}
+	sources = distinct
 	if len(sources) == 1 {
 		return shortSource(sources[0])
 	}
@@ -669,6 +754,9 @@ func (s *Server) transcode(ctx context.Context, rep *job.Report, nth, in string,
 	}
 	stem := strings.TrimSuffix(filepath.Base(in), filepath.Ext(in))
 	name := stem
+	if opts.Tag != "" {
+		name += "_" + opts.Tag
+	}
 	if p.Suffix != "" {
 		name += "_" + p.Suffix
 	}

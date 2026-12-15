@@ -88,6 +88,24 @@ func TestConvertFiles(t *testing.T) {
 			t.Fatalf("%s: %s missing (%v)", c.preset, c.want, err)
 		}
 	}
+	// Two clips of one source, each with its own in and out, come out as
+	// two files named after their ranges, and only as long as their span.
+	{
+		body, _ := json.Marshal(convertRequest{Items: []convertItem{{Src: clip, Start: "0.1", End: "0.4", Tag: "00.00.00.02-00.00.00.10"}, {Src: clip, Start: "0.5", End: "0.9", Tag: "00.00.00.12-00.00.00.22"}}, Preset: "remux", Dest: out})
+		var r struct{ Job int }
+		if code := call(t, s, ts, "POST", "/api/convert", string(body), &r); code != 200 {
+			t.Fatalf("clips: %d", code)
+		}
+		if j := waitJob(t, s, ts, r.Job); j["state"] != "ok" || !strings.Contains(fmt.Sprint(j["title"]), "2 clips") {
+			t.Fatalf("clips: %+v", j)
+		}
+		for _, name := range []string{"clip_00.00.00.02-00.00.00.10_mp4.mp4", "clip_00.00.00.12-00.00.00.22_mp4.mp4"} {
+			ms := probeDurationMs(context.Background(), filepath.Join(out, name))
+			if ms < 200 || ms > 500 {
+				t.Fatalf("%s: %d ms", name, ms)
+			}
+		}
+	}
 	// Colour tags ride through untouched: a source tagged 709 primaries
 	// and matrix with the transfer left unspecified (Resolve's gamma 2.4)
 	// comes out tagged the same, so QuickTime shows it the same.
