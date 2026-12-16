@@ -237,6 +237,15 @@ func TestProjectsThroughAPI(t *testing.T) {
 	if code := call(t, s, ts, "PATCH", path, `{"name":"Feature Film","target":3,"remove":[{"driveId":"`+ids["RAID"]+`","folder":"Day01"}],"destIds":[]}`, &p); code != 200 || p.Name != "Feature Film" || len(p.Sources) != 0 || len(p.DestIDs) != 0 {
 		t.Fatalf("update: %d %+v", code, p)
 	}
+	// Two folders of one drive plus the whole drive: removing the drive
+	// takes all three out, the way the drive sheet's untick does.
+	call(t, s, ts, "PATCH", path, `{"add":[{"driveId":"`+ids["RAID"]+`","folder":"Day01"},{"driveId":"`+ids["RAID"]+`","folder":"Day02"},{"driveId":"`+ids["RAID"]+`","folder":""}]}`, &p)
+	if len(p.Sources) != 3 {
+		t.Fatalf("add three: %+v", p.Sources)
+	}
+	if code := call(t, s, ts, "PATCH", path, `{"removeDrive":["`+ids["RAID"]+`"]}`, &p); code != 200 || len(p.Sources) != 0 {
+		t.Fatalf("removeDrive: %d %+v", code, p.Sources)
+	}
 	if code := call(t, s, ts, "DELETE", path, "", nil); code != 200 {
 		t.Fatalf("delete: %d", code)
 	}

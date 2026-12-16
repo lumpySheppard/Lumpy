@@ -358,6 +358,14 @@ func (db *DB) RemoveSource(projectID int64, driveID, folder string) error {
 	return err
 }
 
+// RemoveDriveSources takes every folder of a drive out of a project,
+// the whole-drive entry and folder entries alike: what "not on this
+// drive any more" means.
+func (db *DB) RemoveDriveSources(projectID int64, driveID string) error {
+	_, err := db.sql.Exec(`DELETE FROM project_sources WHERE project_id = ? AND drive_id = ?`, projectID, driveID)
+	return err
+}
+
 // SetDests restricts where a project's backups may go. An empty list
 // means any drive in the library.
 func (db *DB) SetDests(projectID int64, driveIDs []string) error {

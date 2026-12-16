@@ -727,6 +727,13 @@ RED clip folder. Files with no checksum and nothing like them elsewhere
 are counted apart, as unproven. It is the 3.8 TB of single-copy
 originals on the edit drive, from four projects, in one list.
 
+A drive's sheet lists the projects it is in and which folders link
+them, and says **no longer here** against a folder that had no files
+on the drive's last scan (the project moved off the drive). Unticking
+a project there takes every folder of that drive out of the project,
+whole-drive and folder entries alike. On the project page the same
+folder carries a **Folder gone** badge, with the × to remove it.
+
 A project page's **Outside the project…** finds the project's clips in
 folders it doesn't list, by clip name (proxy suffix aside) or camera
 reel: a shoot day that was never added, a TEMP folder on the edit

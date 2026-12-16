@@ -118,15 +118,17 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, err
 	}
 	var body struct {
-		Name    *string            `json:"name"`
-		Color   *string            `json:"color"`
-		Notes   *string            `json:"notes"`
-		Target  *int               `json:"target"`
-		Add     []catalog.Source   `json:"add"`
-		Remove  []catalog.Source   `json:"remove"`
-		Set     *catalog.Source    `json:"set"` // a folder's role, exclusions and routing
-		DestIDs *[]string          `json:"destIds"`
-		Cards   *catalog.CardRules `json:"cards"`
+		Name   *string          `json:"name"`
+		Color  *string          `json:"color"`
+		Notes  *string          `json:"notes"`
+		Target *int             `json:"target"`
+		Add    []catalog.Source `json:"add"`
+		Remove []catalog.Source `json:"remove"`
+		// RemoveDrive takes every folder on these drives out of the project.
+		RemoveDrive []string           `json:"removeDrive"`
+		Set         *catalog.Source    `json:"set"` // a folder's role, exclusions and routing
+		DestIDs     *[]string          `json:"destIds"`
+		Cards       *catalog.CardRules `json:"cards"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, badRequest("bad request: %v", err)
@@ -161,6 +163,11 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	for _, src := range body.Remove {
 		if err := s.db.RemoveSource(p.ID, src.DriveID, src.Folder); err != nil {
+			return nil, badRequest("%v", err)
+		}
+	}
+	for _, id := range body.RemoveDrive {
+		if err := s.db.RemoveDriveSources(p.ID, id); err != nil {
 			return nil, badRequest("%v", err)
 		}
 	}
