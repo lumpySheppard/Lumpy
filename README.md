@@ -50,14 +50,18 @@ the first time, clear the download flag before opening it:
 xattr -dr com.apple.quarantine /Applications/LAM.app
 ```
 
-The app has four tabs:
+The app's tabs:
 
-- **Connected**: drives plugged in now. New drives are logged as soon as they
-  mount while the app is open, except cards, USB sticks and card readers
-  (removable media, an SD or CFexpress slot, or a camera's folder layout),
-  which get formatted and reused: those show up with a **Log now** button
-  and are logged only when you press it. Network volumes are never listed.
-- **Logged**: every drive LAM has seen, as cards or a list, grouped by
+- **Hub**: what is plugged into this Mac, and where everything in the
+  app is (see Hub below).
+- **Drives**: every drive LAM has logged, with **Plugged in** / **All**
+  at the top. Plugged in shows what is on the Mac now; new drives are
+  logged as soon as they mount while the app is open, except cards, USB
+  sticks and card readers (removable media, an SD or CFexpress slot, or
+  a camera's folder layout), which get formatted and reused: those show
+  under **Not logged** with a **Log now** button and are logged only
+  when you press it. Network volumes are never listed. **All** shows
+  every drive LAM has seen, as cards or a list, grouped by
   project (click a group's header to fold it away), with capacity,
   labels (display name, client, project, contact, notes, color), backup
   status and last check. Search finds drives by any label and files by name
@@ -156,42 +160,32 @@ lumpy compare /Volumes/SHUTTLE_1/Day_04 /Volumes/RAID/Day_04
 Checks both folders hold the same files with identical contents, reading
 both drives at once. No manifest is needed.
 
-### Map
+### Hub
 
-The first tab is a map of islands. A project whose drives hold nothing
-else gets a **project island**: the project's header on top (how many
-copies it wants, its size, file and drive counts, its backup bar and
-what is still to copy) and those drives in a grid beneath, tinted in
-the project's colour. A drive that holds several projects gets a
-**drive island** instead: the drive on top, and a node per project
-beneath it saying how much of that project is on the drive and how
-it's backed up. A project that has drives of its own and also sits on
-a shared drive gets both, with a wire from its header to its node in
-the drive island. Being inside an island is what says what belongs
-where, so there is no wire per drive; each node carries its own line
-instead: green verified, yellow partly, red not at all, grey unproven,
-a **backup** tag on backup drives, and a green dot for plugged in.
-Drives in no project share a grey island. **This Mac** sits in the
-middle with the islands packed either side of it, and a blue lead runs
-from the Mac to each island that has a drive plugged in (and to each
-plugged-in drive in no project), the way power reaches a hub: inside
-the island every plugged-in drive carries a lit blue ring, and nothing
-else is drawn, so the leads never cross one another or pass over a
-node. The Mac's node says how many drives hang off which bus. The pill
-in the top corner counts what is plugged in and, when Keep drives
-awake is on, how many are kept awake. Click a node and its island
-lights up, with a card that opens the project or the drive's details;
-click a plugged-in drive and its lead lights; click the Mac and all of
-them do. Double-click a
-drive for its details, a project for its page. Drag to pan, ⌘ + scroll
-to zoom, drag a drive out of its island to take it out of the project
-(LAM asks first) or onto another project's island to add it there,
-drag a drive within its island to put it in a different place (the
-others slide over, the way icons do on a phone's home screen, and the
-order is kept), drag an island by its header or its background to move
-it (it lands on the grid, and LAM remembers; the "Not in a project"
-island moves too), **Fit** to see everything, **Arrange** to put every
-island and every node back.
+The first tab is a hub: a picture of what is plugged into this Mac,
+and of where everything in the app is. **This Mac** sits in the
+middle. Every plugged-in drive hangs off it on a blue lead, with its
+free space and its standing (safe to format, backed up once, damaged)
+on the node, and a lit ring. A project that spans several drives, two
+or more of them plugged in now, gathers those drives in an island of
+its own with the project on top (how many copies it wants, its size
+and file count, its backup bar and what is still to copy), one lead
+from the Mac to the island, and each drive's line saying how much of
+the project it holds and how that is backed up. Every other drive
+stands alone, whatever projects it is in; a project with one drive
+plugged in is a drive, not an island. A plugged-in volume that was
+never logged shows faint on a dashed lead; click it to log it. Under
+the Mac a dock of the app's functions runs on a bus bar, Drives,
+Projects, Clips, Offload, Space and Convert, each tile saying what is
+there right now (drives logged and plugged in, projects still to copy,
+jobs running, cards waiting, whether ffmpeg is installed). Click a
+drive for its sheet, a project for its page, a tile for its tab, the
+Mac for the Drives tab with only plugged-in drives shown. Hovering a
+node lights its lead. Drag the background to pan, ⌘ + scroll to zoom,
+**Fit** to see everything; nothing on the hub is moved by hand, the
+layout follows what is plugged in. The pill in the top corner counts
+what is plugged in and, when Keep drives awake is on, how many are
+kept awake.
 
 ### Drive library
 
@@ -293,7 +287,7 @@ of drives, two by default. The project page shows:
   updated, so the health bar moves on the next refresh.
 
 Make a project from the Projects tab, from the **+** on a folder in a
-drive's file browser, or select whole drives on the Logged tab
+drive's file browser, or select whole drives on the Drives tab
 (**Select**) and choose **Add to project**. Files without checksums show
 as unproven until the drive is plugged in and checksummed.
 
@@ -739,7 +733,7 @@ folders it doesn't list, by clip name (proxy suffix aside) or camera
 reel: a shoot day that was never added, a TEMP folder on the edit
 drive, a copy on a loaner. Each folder has **Add to project**.
 
-The Connected tab asks to checksum a plugged-in drive with few
+The Drives tab, plugged in only, asks to checksum a drive with few
 checksums, since without them its copies can only be matched by name
 and size and nothing about it can be proven.
 

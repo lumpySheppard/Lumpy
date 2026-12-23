@@ -29,7 +29,7 @@ Write down anything that looks wrong, slow or confusing. For problems, the
    click **Allow**.
 2. Plug in the card and both drives, one at a time.
 
-**Expect:** each appears under **Connected** within a few seconds with the
+**Expect:** each appears under **Drives → Plugged in** within a few seconds with the
 right name, capacity and free space. In **Details**, *Volume UUID* is a
 long ID like `A1B2C3D4-…`, not `name:…`.
 
@@ -50,22 +50,20 @@ long ID like `A1B2C3D4-…`, not `name:…`.
 2. Start a checksum on a drive and try to eject it. **Expect:** a
    refusal naming the running job.
 
-## 1b. The map
+## 1b. The hub
 
-1. Open the **Map** tab. **Expect:** this Mac on the left with a dotted
-   green line to each plugged-in drive (click the Mac to see each one's
-   bus),
-   the drives in the middle, each project on the right with lines to
-   the drives that hold it, labelled with the size on that drive and
-   whether it is backed up. Double-click a drive: its details open.
-   Double-click a project: its page opens.
-2. Click a project. **Expect:** everything else dims, its drives stay
-   lit, and a card lists them; **Open project** goes to its page.
-   Click a drive: its projects stay lit; **Details** opens the sheet.
-3. Drag a project to the left of its drives. **Expect:** its wires now
-   leave it on the right and enter the drives on the left, never under
-   a node. Switch tabs and come back: it stays where you put it.
-   **Arrange** puts everything back.
+1. Open the **Hub** tab. **Expect:** this Mac in the middle with a blue
+   lead to each plugged-in drive; a project whose drives are both
+   plugged in gathers them in an island with the project on top and
+   one lead to the island; the dock of functions underneath on a bus
+   bar, each tile with a line about what is there now. Hover a drive:
+   its lead lights. Click a drive: its sheet opens. Click a project:
+   its page opens. Click **Convert**: the Convert tab opens. Click the
+   Mac: the Drives tab opens on **Plugged in**.
+2. Unplug one drive of the project. **Expect:** within a few seconds
+   the island is gone and the other drive stands alone on its own lead.
+3. Plug in a card that was never logged. **Expect:** it shows faint on
+   a dashed lead saying *card · not logged*; clicking it logs it.
 
 ## 2. A normal offload
 
@@ -167,7 +165,7 @@ clip on DRIVE_2 and change one byte in the middle of it:
 printf 'X' | dd of="/Volumes/DRIVE_2/LUMPY_TEST/<card name>/<path to clip>" bs=1 seek=100000 conv=notrunc
 ```
 
-1. **Logged** → DRIVE_2 → **Details** → **Check drive now**.
+1. **Drives → All** → DRIVE_2 → **Details** → **Check drive now**.
 
 **Expect:** the check ends with a red `FAIL … does not match its recorded
 checksum` line for that clip. The DRIVE_2 card shows **1 damaged**. In the
@@ -182,7 +180,7 @@ badge is gone.
 ## 7. Checking a drive that isn't plugged in
 
 1. Eject DRIVE_1 (Finder → Eject).
-2. **Logged** → DRIVE_1 shows *Last seen …*. Open **Details** →
+2. **Drives → All** → DRIVE_1 shows *Last seen …*. Open **Details** →
    **Queue check**. The card shows *Check queued*.
 3. Plug DRIVE_1 back in with Lumpy open.
 
@@ -190,14 +188,14 @@ badge is gone.
 posts a notification when it's done. The card then shows *Checked* with
 today's date.
 
-4. Eject the card. Open the card's **Details** in **Logged**.
+4. Eject the card. Open the card's **Details** in **Drives → All**.
 
 **Expect:** *2× backed up*, with copies listed on both drives. Type a clip
 name into the search box: it's found on all three.
 
 ## 8. A project: is the whole setup backed up?
 
-1. **Logged** → DRIVE_1 → **Details** → in *Browse drive*, hover the
+1. **Drives** → DRIVE_1 → **Details** → in *Browse drive*, hover the
    `LUMPY_TEST` folder and click its **+** → **New project…**. Name it,
    leave *2 copies*, **Create**.
 
@@ -253,7 +251,7 @@ timecode especially.
 **Expect:** a preview plays (the card is plugged in), with the clip's
 technical details, every drive holding a copy, and a log section. Fill
 in scene, take and a note, set QC to **Flag**, then open the same clip
-on DRIVE_1 (search for its name in **Logged**, or from the Clips tab
+on DRIVE_1 (search for its name in **Drives**, or from the Clips tab
 filtered by drive).
 
 **Expect:** the scene, note and flag are there too: edits follow the

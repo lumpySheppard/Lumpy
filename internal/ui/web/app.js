@@ -133,7 +133,8 @@ function nativeCall(action, args = {}) {
 
 // ---------- state ----------
 const S = {
-  tab: spaceOnly ? "space" : localGet("tab", "map") === "activity" ? "logged" : localGet("tab", "map"),
+  tab: spaceOnly ? "space" : ["activity", "connected", "logged"].includes(localGet("tab", "map")) ? "drives" : localGet("tab", "map"),
+  liveOnly: localGet("liveOnly", "0") === "1", // the Drives tab: plugged-in drives only
   view: localGet("view", "grid"),
   mediaView: localGet("mediaView", "table"),
   sort: localGet("sort", "seen"),
@@ -618,11 +619,13 @@ function matchesQuery(d) {
 
 function renderToolbar() {
   const tb = $("#toolbar");
-  const show = S.tab === "logged" || S.tab === "connected";
+  const show = S.tab === "drives";
   tb.hidden = !show;
   if (!show) return;
-  const title = S.tab === "logged" ? ["Logged", ICON.history] : ["Connected", ICON.plug];
-  $("#toolbar-title").innerHTML = title[1] + esc(title[0]);
+  $("#toolbar-title").innerHTML = ICON.drive + "Drives";
+  const live = S.state ? S.state.drives.filter((d) => d.connected).length : 0;
+  for (const b of $("#live-seg").children) b.classList.toggle("on", (b.dataset.live === "1") === S.liveOnly);
+  $("#live-seg").children[0].innerHTML = `Plugged in${live ? ` <span class="count">${live}</span>` : ""}`;
   const drives = visibleDrives();
   const used = drives.reduce((a, d) => a + Math.max(0, d.size - d.free), 0);
   const free = drives.reduce((a, d) => a + d.free, 0);
@@ -638,15 +641,14 @@ function renderToolbar() {
 function visibleDrives() {
   if (!S.state) return [];
   let ds = S.state.drives;
-  if (S.tab === "connected") ds = ds.filter((d) => d.connected);
+  if (S.liveOnly) ds = ds.filter((d) => d.connected);
   return ds;
 }
 
 function renderCounts() {
   const st = S.state;
   for (const b of document.querySelectorAll(".tabs button")) b.classList.toggle("on", b.dataset.tab === S.tab);
-  $("#count-connected").textContent = st.volumes.length || "";
-  $("#count-logged").textContent = st.drives.length || "";
+  $("#count-drives").textContent = st.drives.length || "";
   $("#count-projects").textContent = (st.projects || []).length || "";
   const pill = $("#agent-pill");
   const agentOn = st.agent.startsWith("installed and running");
@@ -691,7 +693,7 @@ function render() {
   if (S.tab === "convert") return renderConvert();
   if (S.tab === "projects") return renderProjects();
   if (S.tab === "media") return renderMedia();
-  main.innerHTML = (S.tab === "connected" ? renderConnected() : renderLogged()) + selectionBar();
+  main.innerHTML = (S.liveOnly ? renderConnected() : renderLogged()) + selectionBar();
   main.scrollTop = keepScroll;
 }
 
@@ -774,6 +776,7 @@ function renderLogged() {
   let html = "";
   if (S.query.trim()) html += `<div class="section-head"><h2>Drives</h2><span>${ds.length} matching</span></div>`;
   html += ds.length ? drivesHTML(ds) : S.query.trim() ? "" : "";
+  if (!S.query.trim()) html += unloggedHTML();
   html += fileHitsHTML();
   return html;
 }
@@ -781,16 +784,24 @@ function renderLogged() {
 function renderConnected() {
   const st = S.state;
   const logged = sortDrives(st.drives.filter((d) => d.connected && matchesQuery(d)));
-  const unlogged = st.volumes.filter((v) => !v.logged);
-  const neverLog = st.drives.filter((d) => d.labels.neverLog && st.volumes.some((v) => v.id === d.id));
   if (!st.volumes.length) {
-    return `<div class="empty">${ICON.plug}<h2>No drives plugged in</h2><p>Connect a drive or card. LAM logs it as soon as it mounts.</p></div>`;
+    return `<div class="empty">${ICON.plug}<h2>No drives plugged in</h2><p>Connect a drive or card. LAM logs it as soon as it mounts. <b>All</b> above shows every drive LAM has logged.</p></div>`;
   }
   // A plugged-in drive with few checksums can only have its copies
   // matched by name and size: say so, with the button.
   const unproven = logged.filter((d) => d.files >= 20 && d.hashed / d.files < 0.5 && !d.busy && !d.labels.neverLog);
   let html = unproven.length ? `<div class="alert warn" style="margin-bottom:14px"><b>${unproven.map((d) => esc(d.title)).join(", ")} ${unproven.length === 1 ? "has" : "have"} few checksums</b> (${unproven.map((d) => `${Math.round((d.hashed / d.files) * 100)}%`).join(", ")}). Without them, copies here can only be matched by name and size, so backups and Safe to format can't be proven. Checksumming reads every file once. ${unproven.map((d) => `<button class="btn small" data-hash="${esc(d.id)}" style="margin-left:4px">${ICON.shield}Checksum ${esc(d.title)}</button>`).join("")}</div>` : "";
   html += logged.length ? drivesHTML(logged) : "";
+  html += unloggedHTML(logged);
+  return html;
+}
+// unloggedHTML lists the plugged-in volumes LAM has not logged, and
+// the ones set to never log, each with Log now.
+function unloggedHTML(logged = []) {
+  const st = S.state;
+  const unlogged = st.volumes.filter((v) => !v.logged);
+  const neverLog = st.drives.filter((d) => d.labels.neverLog && st.volumes.some((v) => v.id === d.id));
+  let html = "";
   const extra = [...unlogged.map((v) => ({ v, never: false })), ...neverLog.filter((d) => !logged.includes(d)).map((d) => ({ v: st.volumes.find((x) => x.id === d.id), never: true }))];
   if (extra.length) {
     html += `<div class="section-head"><h2>Not logged</h2><span>${extra.length}</span></div><div class="grid">`;
@@ -3640,13 +3651,18 @@ async function openSettings(focus) {
 // it touches lights up; open it from the card, or double-click.
 // What the map remembers: where each island was put (isl), the order
 // of the nodes inside each (order), and where the Mac sits (pos).
-const MAP = { k: 1, x: 0, y: 0, pos: {}, isl: {}, order: {}, sel: null, drag: null, fitted: false, dirty: false };
-for (const k of ["pos", "isl", "order"]) { try { MAP[k] = JSON.parse(localGet("map." + k, "{}")) || {}; } catch { MAP[k] = {}; } }
-function mapSave() { for (const k of ["pos", "isl", "order"]) localSet("map." + k, JSON.stringify(MAP[k])); }
-// The grid everything snaps to: the dots in the background.
-const GRID = 22;
-const snap = (v) => Math.round(v / GRID) * GRID;
-const NODE = { project: [300, 96], drive: [296, 72], slice: [296, 60], mac: [224, 92] };
+// ---------- Hub ----------
+// The first tab is a hub: what is plugged into this Mac, and where the
+// app's functions are. Every plugged-in drive hangs off the Mac on a
+// blue lead. A project that spans several drives, two or more of them
+// plugged in now, gathers those drives in an island of its own with
+// the project on top; everything else stands alone. Under the Mac sits
+// a dock of the app's functions, each one wired to it. Click a drive
+// for its sheet, a project for its page, a function for its tab, the
+// Mac for the Drives tab. Drag the background to pan, ⌘ + scroll to
+// zoom; nothing here is moved by hand, the layout follows the Mac.
+const MAP = { k: 1, x: 0, y: 0, fitted: false, dirty: false, drag: null };
+const NODE = { project: [300, 96], drive: [296, 72], mac: [224, 92], fn: [176, 66] };
 // busName is how a drive's bus reads on the Mac's node.
 function busName(bus) {
   const b = (bus || "").toLowerCase();
@@ -3662,204 +3678,151 @@ function busName(bus) {
 const ICON_TXT = { coffee: "☕ " };
 const EDGE_LABEL = { full: "verified", none: "no backup", unknown: "unproven", likely: "probably backed up", empty: "empty" };
 
-// mapModel groups every drive into the island of the first project that
-// holds it (loose drives share a grey island). A drive in a second
-// project keeps a wire to that project's header, so membership across
-// islands stays visible without a wire for every drive.
-function mapModel() {
-  const projects = S.projects || [];
-  const nodes = [], edges = [], islands = [];
-  // What each project holds on each drive, and which projects each
-  // drive holds.
-  const hold = new Map(); // project id -> Map(drive id -> {bytes, files, backed, unknown, likely, backup, st, label})
-  const onDrive = new Map(); // drive id -> project ids
-  for (const p of projects) {
-    const by = new Map();
-    for (const sh of (p.health && p.health.sources) || []) {
-      const a = by.get(sh.driveId) || { bytes: 0, files: 0, backed: 0, unknown: 0, likely: 0 };
-      a.bytes += sh.bytes; a.files += sh.files; a.backed += sh.backedBytes; a.unknown += sh.unknownBytes; a.likely += sh.likelyBytes || 0;
-      by.set(sh.driveId, a);
-    }
-    for (const src of p.sources || []) if (!by.has(src.driveId)) by.set(src.driveId, { bytes: 0, files: 0, backed: 0, unknown: 0, likely: 0 });
-    const backup = new Set((p.sources || []).filter((x) => x.role === "backup").map((x) => x.driveId));
-    for (const [id, a] of by) {
-      if (!driveOf(id)) { by.delete(id); continue; }
-      a.backup = backup.has(id);
-      a.st = a.bytes ? backupState(a.backed, a.bytes, a.unknown, a.likely) : "empty";
-      a.label = a.bytes ? `${bytes(a.bytes)} · ${EDGE_LABEL[a.st] || Math.round((a.backed / a.bytes) * 100) + "% backed up"}` : "nothing recorded";
-      if (!onDrive.has(id)) onDrive.set(id, []);
-      onDrive.get(id).push(p.id);
-    }
-    hold.set(p.id, by);
+// The dock: the app's functions, each with a line that says what is
+// there right now.
+const HUB_FN = [
+  { key: "drives", tab: "drives", name: "Drives", icon: "drive", color: "var(--accent)", hint: "Every drive LAM has logged, plugged in or not" },
+  { key: "projects", tab: "projects", name: "Projects", icon: "film", color: "#a855f7", hint: "How well each project is backed up, and the plan" },
+  { key: "media", tab: "media", name: "Clips", icon: "clapper", color: "#3b82f6", hint: "Every clip with its codec, timecode and notes; player and stills" },
+  { key: "offload", tab: "offload", name: "Offload", icon: "copy", color: "#14b8a6", hint: "Copy a card or a drive to backups, verified" },
+  { key: "space", tab: "space", name: "Space", icon: "pie", color: "#f5b400", hint: "What takes the room on a drive, and what to clear" },
+  { key: "convert", tab: "convert", name: "Convert", icon: "wand", color: "#ec4899", hint: "ffmpeg and yt-dlp behind one page: social, ProRes, stills, links" },
+];
+function hubFnSub(f) {
+  const st = S.state || {}, ds = st.drives || [], live = ds.filter((d) => d.connected);
+  const jobs = S.jobs || [], running = (k) => jobs.filter((j) => j.kind === k && (j.state === "running" || j.state === "queued")).length;
+  switch (f.key) {
+    case "drives": return `${ds.length} logged · ${live.length} plugged in`;
+    case "projects": { const ps = S.projects || []; const todo = ps.filter((p) => p.health && (p.health.soleBytes + p.health.shortBytes) > 0).length; return ps.length ? `${ps.length} project${ps.length === 1 ? "" : "s"}${todo ? ` · <span class="warn">${todo} still to copy</span>` : " · all backed up"}` : "none yet"; }
+    case "media": return S.projectData && S.projectData.project ? `last open: ${esc(S.projectData.project.name)}` : "codec, timecode, stills, clips";
+    case "offload": { const n = running("offload") + running("transfer"); return n ? `<span class="ok">${n} running</span>` : (st.offers || []).length ? `<span class="warn">${st.offers.length} card${st.offers.length === 1 ? "" : "s"} waiting</span>` : "copy a card, verified"; }
+    case "space": return live.length ? `measure any of ${live.length} drive${live.length === 1 ? "" : "s"}` : "plug in a drive to measure";
+    case "convert": { const n = running("convert"); return n ? `<span class="ok">${n} converting</span>` : st.ffmpeg ? "ffmpeg ready · social, ProRes, links" : `<span class="warn">ffmpeg not installed</span>`; }
   }
-  const byName = (x, y) => driveOf(x).title.localeCompare(driveOf(y).title, undefined, { numeric: true });
-  // A drive that holds several projects is an island of its own, with a
-  // node per project on it. A project's drives that hold nothing else
-  // live in the project's island. A project with both gets a wire from
-  // its header to each of its nodes in the drive islands.
-  const shared = (id) => (onDrive.get(id) || []).length > 1;
-  const heads = new Map(); // project id -> header node, when it has an island
+  return "";
+}
+
+// hubModel: plugged-in drives, grouped under a project only when that
+// project spans several drives and two or more are in now; the rest
+// stand alone. Plugged-in volumes that were never logged show too,
+// faint, with the way to log them.
+function hubModel() {
+  const st = S.state, projects = S.projects || [];
+  const nodes = [], islands = [];
+  const byTitle = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true });
+  const used = new Set();
+  const shareOf = (p, id) => {
+    const a = { bytes: 0, backed: 0, unknown: 0, likely: 0, files: 0 };
+    for (const sh of (p.health && p.health.sources) || []) if (sh.driveId === id) { a.bytes += sh.bytes; a.backed += sh.backedBytes; a.unknown += sh.unknownBytes; a.likely += sh.likelyBytes || 0; a.files += sh.files; }
+    a.backup = (p.sources || []).some((s) => s.driveId === id && s.role === "backup");
+    a.st = a.bytes ? backupState(a.backed, a.bytes, a.unknown, a.likely) : "empty";
+    a.label = a.bytes ? `${bytes(a.bytes)} · ${EDGE_LABEL[a.st] || Math.round((a.backed / a.bytes) * 100) + "% backed up"}` : "nothing recorded";
+    return a;
+  };
   for (const p of projects) {
-    const by = hold.get(p.id);
-    const own = [...by.keys()].filter((id) => !shared(id)).sort((x, y) => (by.get(x).backup - by.get(y).backup) || byName(x, y));
-    if (!own.length && by.size) continue; // lives only on shared drives
+    const ids = [...new Set((p.sources || []).map((s) => s.driveId))];
+    const here = ids.filter((id) => { const d = driveOf(id); return d && d.connected && !used.has(id); });
+    if (ids.length < 2 || here.length < 2) continue;
     const pn = { id: "p" + p.id, type: "project", p };
     const isl = { id: "p" + p.id, p, head: pn, drives: [], color: COLORS[p.color] || "var(--accent)" };
     pn.island = isl;
-    nodes.push(pn); islands.push(isl); heads.set(p.id, pn);
-    for (const id of own) {
-      const a = by.get(id);
-      const dn = { id: "d" + id, type: "drive", d: driveOf(id), st: a.st, label: a.label, backup: a.backup, island: isl };
+    nodes.push(pn); islands.push(isl);
+    for (const d of here.map(driveOf).sort(byTitle)) {
+      used.add(d.id);
+      const a = shareOf(p, d.id);
+      const dn = { id: "d" + d.id, type: "drive", d, st: a.st, label: a.label, backup: a.backup, island: isl };
       nodes.push(dn); isl.drives.push(dn);
     }
   }
-  const sharedIds = [...onDrive.keys()].filter(shared).sort(byName);
-  for (const id of sharedIds) {
-    const d = driveOf(id), color = cardColor(d) || "var(--muted)";
-    const dn = { id: "d" + id, type: "drive", d, st: "", label: `${onDrive.get(id).length} projects`, island: null, headOf: true };
-    const isl = { id: "d" + id, d, head: dn, drives: [], color };
-    dn.island = isl;
-    nodes.push(dn); islands.push(isl);
-    for (const pid of onDrive.get(id)) {
-      const p = projects.find((x) => x.id === pid), a = hold.get(pid).get(id);
-      const sn = { id: `s${pid}|${id}`, type: "slice", p, d, st: a.st, label: a.label, backup: a.backup, island: isl };
-      nodes.push(sn); isl.drives.push(sn);
-      if (heads.has(pid)) edges.push({ from: "p" + pid, to: sn.id, cls: a.st, label: a.label });
-    }
-  }
-  const loose = { id: "loose", p: null, head: null, drives: [], color: "var(--muted)" };
-  for (const d of [...S.state.drives].sort((x, y) => x.title.localeCompare(y.title, undefined, { numeric: true }))) if (!onDrive.has(d.id)) {
+  const loose = { id: "loose", head: null, drives: [], color: "var(--muted)" };
+  for (const d of st.drives.filter((d) => d.connected && !used.has(d.id)).sort(byTitle)) {
     const dn = { id: "d" + d.id, type: "drive", d, st: "", label: "", island: loose };
     nodes.push(dn); loose.drives.push(dn);
   }
-  if (loose.drives.length) islands.push(loose);
-  // Nodes keep the order they were put in; newcomers go last.
-  for (const isl of islands) {
-    const want = MAP.order[isl.id];
-    if (!want) continue;
-    const rank = new Map(want.map((id, i) => [id, i]));
-    isl.drives.sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 1e9) - (rank.has(b.id) ? rank.get(b.id) : 1e9));
+  for (const v of (st.volumes || []).filter((v) => !v.logged)) {
+    const d = { id: v.id, title: v.name, name: v.name, connected: true, unlogged: true, size: v.size, free: v.free, bus: v.bus, solidState: v.solidState, files: 0, hashed: 0, damaged: 0, labels: {}, capture: v.capture };
+    const dn = { id: "v" + v.id, type: "drive", d, st: "", label: "", island: loose, unlogged: true };
+    nodes.push(dn); loose.drives.push(dn);
   }
-  // This Mac; its wires to plugged-in drives are drawn by busPaths.
+  if (loose.drives.length) islands.push(loose);
   nodes.push({ id: "mac", type: "mac" });
-  return { nodes, edges, islands };
+  for (const f of HUB_FN) nodes.push({ id: "fn:" + f.key, type: "fn", f });
+  return { nodes, islands };
 }
 
-// mapLayout lays each island out as a header with its drives in a grid
-// beneath, then packs the islands into lanes the way a mason lays
-// stones: each goes to the lowest spot it fits, so the map is a block
-// rather than a column. Dragged positions win; an island's frame
-// always wraps its members.
+// hubLayout: the Mac in the middle, the islands packed into lanes either
+// side of it (each to the lowest spot it fits, so the hub is a block,
+// not a column), and the dock in a row beneath everything, wired to the
+// Mac through the empty aisle under it.
 const ISL = { pad: 18, gap: 14, row: 40, lane: 296 + 2 * 18, lanes: 6, aisle: 72 };
-function mapLayout(m) {
+function hubLayout(m) {
   for (const n of m.nodes) [n.w, n.h] = NODE[n.type];
   const mac = m.nodes.find((n) => n.type === "mac");
   const laneW = ISL.lane + ISL.row, box = $("#map") || $("#main");
-  // The Mac sits in the middle; islands pack into lanes either side of it.
   const lanes = Math.max(2, Math.min(ISL.lanes, Math.floor((((box ? box.clientWidth : 1400) / 0.72) - NODE.mac[0] - 2 * ISL.aisle) / laneW)));
   const sides = [{ lanes: Math.ceil(lanes / 2), sky: [] }, { lanes: Math.floor(lanes / 2), sky: [] }];
   for (const sd of sides) sd.sky = new Array(sd.lanes).fill(40);
-  const leftEnd = 40 + sides[0].lanes * laneW - ISL.row; // right edge of the left side
+  const leftEnd = 40 + sides[0].lanes * laneW - ISL.row;
   const rightStart = leftEnd + ISL.aisle + NODE.mac[0] + ISL.aisle;
   for (const isl of m.islands) {
     const n = isl.drives.length;
-    let cols = isl.head ? Math.min(n <= 2 ? Math.max(1, n) : n <= 4 ? 2 : 3, Math.max(...sides.map((sd) => sd.lanes))) : 1;
+    const cols = isl.head ? Math.min(n <= 2 ? Math.max(1, n) : n <= 4 ? 2 : 3, Math.max(...sides.map((sd) => sd.lanes))) : 1;
     const rows = Math.ceil(n / cols);
     const gw = cols * NODE.drive[0] + (cols - 1) * ISL.gap;
     const w = ISL.pad * 2 + Math.max(isl.head ? NODE.project[0] : 0, gw);
     if (isl.head) isl.head.w = w - ISL.pad * 2;
-    const hh = isl.head ? isl.head.h : 0, mh = isl.drives.length ? isl.drives[0].h : NODE.drive[1];
-    const h = ISL.pad * 2 + (isl.head ? hh + ISL.gap : 26) + rows * mh + (rows - 1) * ISL.gap;
+    const hh = isl.head ? isl.head.h : 0, mh = NODE.drive[1];
+    const h = ISL.pad * 2 + (isl.head ? hh + ISL.gap : 0) + rows * mh + (rows - 1) * ISL.gap;
     isl.cols = cols; isl.mh = mh;
-    // An island that was put somewhere stays there, out of the packing.
-    const put = MAP.isl[isl.id];
-    if (put) { islandPlace(isl, put.x, put.y); continue; }
-    const span = cols;
-    // The lowest place this many lanes wide on either side; nearest the
-    // Mac among ties, and the left side before the right.
     let best = null, bestY = Infinity;
-    sides.forEach((sd, si) => { for (let l = 0; l + span <= sd.lanes; l++) { const y = Math.max(...sd.sky.slice(l, l + span)); if (y < bestY) { bestY = y; best = { si, l }; } } });
+    sides.forEach((sd, si) => { for (let l = 0; l + cols <= sd.lanes; l++) { const y = Math.max(...sd.sky.slice(l, l + cols)); if (y < bestY) { bestY = y; best = { si, l }; } } });
     if (!best) best = { si: 0, l: 0 };
     const sd = sides[best.si], y = bestY;
-    for (let l = best.l; l < best.l + span && l < sd.lanes; l++) sd.sky[l] = y + h + ISL.row;
-    // Lane 0 is the one beside the Mac; islands hug it.
+    for (let l = best.l; l < best.l + cols && l < sd.lanes; l++) sd.sky[l] = y + h + ISL.row;
     const x = best.si === 0 ? leftEnd - best.l * laneW - w : rightStart + best.l * laneW;
     islandPlace(isl, x, y);
   }
-  if (mac) { mac.x = leftEnd + ISL.aisle; mac.y = Math.max(40, (Math.max(...sides.flatMap((sd) => sd.sky)) - ISL.row - 40) / 2 + 40 - mac.h / 2); }
-  if (mac && MAP.pos.mac) { mac.x = MAP.pos.mac.x; mac.y = MAP.pos.mac.y; }
+  const bottom = Math.max(...sides.flatMap((sd) => sd.sky), 40 + NODE.mac[1] + ISL.row);
+  mac.x = leftEnd + ISL.aisle; mac.y = Math.max(40, (bottom - ISL.row - 40) / 2 + 40 - mac.h / 2);
   for (const isl of m.islands) islandFrame(isl);
-  separateIslands(m);
+  // The dock: one row, centred under the Mac, below every island.
+  const fns = m.nodes.filter((n) => n.type === "fn");
+  const dw = fns.length * NODE.fn[0] + (fns.length - 1) * ISL.gap;
+  const cx = mac.x + mac.w / 2, dy = bottom + 50;
+  fns.forEach((n, i) => { n.x = Math.round(cx - dw / 2 + i * (NODE.fn[0] + ISL.gap)); n.y = dy; });
   m.buses = busPaths(m);
-}
-// separateIslands keeps islands from lying on top of one another: the
-// packing knows nothing of islands that were put somewhere by hand,
-// and an island's size changes as drives and projects come and go. An
-// island that overlaps another is moved down below it, the one put
-// down most recently staying where it is, until nothing overlaps.
-function separateIslands(m) {
-  const gap = ISL.row;
-  const rank = (isl) => (MAP.isl[isl.id] && MAP.isl[isl.id].t) || 0;
-  const order = m.islands.slice().sort((a, b) => rank(b) - rank(a) || a.y - b.y || a.x - b.x);
-  for (let pass = 0; pass < 12; pass++) {
-    let moved = false;
-    for (let i = 0; i < order.length; i++) {
-      const a = order[i];
-      for (let j = i + 1; j < order.length; j++) {
-        const b = order[j];
-        const overlap = b.x < a.x + a.w + gap && b.x + b.w + gap > a.x && b.y < a.y + a.h + gap && b.y + b.h + gap > a.y;
-        if (!overlap) continue;
-        islandPlace(b, b.x, a.y + a.h + gap);
-        islandFrame(b);
-        if (MAP.isl[b.id]) { MAP.isl[b.id].x = snap(b.x); MAP.isl[b.id].y = snap(b.y); }
-        moved = true;
-      }
-    }
-    if (!moved) break;
-  }
+  m.dock = dockPaths(m, fns);
 }
 // islandSlot is where the i-th member of an island sits when the
 // island's top-left corner is at (x, y): a grid under the header.
 function islandSlot(isl, i, x, y) {
-  const top = y + ISL.pad + (isl.head ? isl.head.h + ISL.gap : 26);
+  const top = y + ISL.pad + (isl.head ? isl.head.h + ISL.gap : 0);
   return { x: x + ISL.pad + (i % isl.cols) * (NODE.drive[0] + ISL.gap), y: top + Math.floor(i / isl.cols) * (isl.mh + ISL.gap) };
 }
-// islandPlace puts an island's corner at (x, y) and its members in
-// their slots.
 function islandPlace(isl, x, y) {
   if (isl.head) { isl.head.x = x + ISL.pad; isl.head.y = y + ISL.pad; }
   isl.drives.forEach((dn, i) => { const sl = islandSlot(isl, i, x, y); dn.x = sl.x; dn.y = sl.y; });
 }
-// slotAt is the slot index nearest a point inside an island, for the
-// home-screen shuffle while a node is carried.
-function slotAt(isl, wx, wy) {
-  const top = isl.y + ISL.pad + (isl.head ? isl.head.h + ISL.gap : 26);
-  const col = Math.max(0, Math.min(isl.cols - 1, Math.floor((wx - isl.x - ISL.pad + ISL.gap / 2) / (NODE.drive[0] + ISL.gap))));
-  const row = Math.max(0, Math.floor((wy - top + ISL.gap / 2) / (isl.mh + ISL.gap)));
-  return Math.max(0, Math.min(isl.drives.length - 1, row * isl.cols + col));
+// islandFrame is the box around an island's members.
+function islandFrame(isl) {
+  const ns = isl.head ? [isl.head, ...isl.drives] : isl.drives;
+  isl.x = Math.min(...ns.map((n) => n.x)) - ISL.pad; isl.y = Math.min(...ns.map((n) => n.y)) - ISL.pad;
+  isl.w = Math.max(...ns.map((n) => n.x + n.w)) + ISL.pad - isl.x; isl.h = Math.max(...ns.map((n) => n.y + n.h)) + ISL.pad - isl.y;
 }
-// busPaths runs a lead from the Mac to every island that has a drive
-// plugged in, ending at the island's near side, and to each plugged-in
-// drive that is in no project. Power shows on the drives themselves,
-// as a lit ring, so nothing is drawn inside an island.
+// busPaths runs a lead from the Mac to every project island (ending at
+// the island's near side) and to each drive standing alone. Leads
+// leave each side of the Mac in the order their ends sit, top to
+// bottom, so they fan out without crossing.
 function busPaths(m) {
   const mac = m.nodes.find((n) => n.type === "mac");
   if (!mac) return [];
   const mcx = mac.x + mac.w / 2, r = (v) => Math.round(v * 10) / 10;
   const out = [];
   for (const isl of m.islands) {
-    const members = isl.head ? [isl.head, ...isl.drives] : isl.drives;
-    const live = members.filter((n) => n.type === "drive" && n.d.connected);
-    if (!live.length) continue;
     const left = isl.x + isl.w / 2 < mcx;
-    if (isl.head) {
-      out.push({ left, port: [left ? isl.x + isl.w : isl.x, isl.y + isl.h / 2], ids: new Set(members.map((n) => n.id)), island: isl.id });
-    } else {
-      for (const n of live) out.push({ left, port: [left ? n.x + n.w : n.x, n.y + n.h / 2], ids: new Set([n.id]), island: isl.id });
-    }
+    if (isl.head) out.push({ left, port: [left ? isl.x + isl.w : isl.x, isl.y + isl.h / 2], ids: [isl.head.id, ...isl.drives.map((n) => n.id)], faint: false });
+    else for (const n of isl.drives) out.push({ left, port: [left ? n.x + n.w : n.x, n.y + n.h / 2], ids: [n.id], faint: !!n.unlogged });
   }
-  // Leads leave each side of the Mac in the order their ends sit, top to
-  // bottom, so they fan out without crossing.
   for (const left of [true, false]) {
     const side = out.filter((b) => b.left === left).sort((a, b) => a.port[1] - b.port[1] || a.port[0] - b.port[0]);
     side.forEach((b, i) => {
@@ -3871,138 +3834,69 @@ function busPaths(m) {
   }
   return out;
 }
-// islandFrame is the box around an island's members, from wherever they
-// sit now.
-function islandFrame(isl) {
-  const ns = isl.head ? [isl.head, ...isl.drives] : isl.drives;
-  const top = isl.head ? 0 : 26;
-  isl.x = Math.min(...ns.map((n) => n.x)) - ISL.pad; isl.y = Math.min(...ns.map((n) => n.y)) - ISL.pad - top;
-  isl.w = Math.max(...ns.map((n) => n.x + n.w)) + ISL.pad - isl.x; isl.h = Math.max(...ns.map((n) => n.y + n.h)) + ISL.pad - isl.y;
-}
-
-// edgeGeom picks a connector on each node (left or right, or top and
-// bottom when they overlap sideways) so a wire leaves one node and
-// enters the other on the facing sides, never under either.
-function edgeGeom(a, b) {
-  if (!a || !b) return null;
-  let p0, p1, n0, n1;
-  if (b.x >= a.x + a.w + 16) { p0 = [a.x + a.w, a.y + a.h / 2]; n0 = [1, 0]; p1 = [b.x, b.y + b.h / 2]; n1 = [-1, 0]; }
-  else if (b.x + b.w <= a.x - 16) { p0 = [a.x, a.y + a.h / 2]; n0 = [-1, 0]; p1 = [b.x + b.w, b.y + b.h / 2]; n1 = [1, 0]; }
-  else if (b.y >= a.y) { p0 = [a.x + a.w / 2, a.y + a.h]; n0 = [0, 1]; p1 = [b.x + b.w / 2, b.y]; n1 = [0, -1]; }
-  else { p0 = [a.x + a.w / 2, a.y]; n0 = [0, -1]; p1 = [b.x + b.w / 2, b.y + b.h]; n1 = [0, 1]; }
-  const k = Math.max(48, Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / 2);
-  const c0 = [p0[0] + n0[0] * k, p0[1] + n0[1] * k], c1 = [p1[0] + n1[0] * k, p1[1] + n1[1] * k];
+// dockPaths wires the dock to the Mac: one drop from the Mac's bottom
+// down the aisle to a bus bar, and a tap from the bar to each tile.
+function dockPaths(m, fns) {
+  const mac = m.nodes.find((n) => n.type === "mac");
+  if (!mac || !fns.length) return [];
   const r = (v) => Math.round(v * 10) / 10;
-  return {
-    x0: r(p0[0]), y0: r(p0[1]), x1: r(p1[0]), y1: r(p1[1]),
-    mx: r((p0[0] + 3 * c0[0] + 3 * c1[0] + p1[0]) / 8), my: r((p0[1] + 3 * c0[1] + 3 * c1[1] + p1[1]) / 8),
-    d: `M${r(p0[0])} ${r(p0[1])} C${r(c0[0])} ${r(c0[1])}, ${r(c1[0])} ${r(c1[1])}, ${r(p1[0])} ${r(p1[1])}`,
-  };
+  const cx = r(mac.x + mac.w / 2), top = r(mac.y + mac.h), bar = r(fns[0].y - 26);
+  const x0 = r(Math.min(...fns.map((n) => n.x + n.w / 2))), x1 = r(Math.max(...fns.map((n) => n.x + n.w / 2)));
+  const out = [{ id: "bar", d: `M${cx} ${top}V${bar}M${x0} ${bar}H${x1}` }];
+  for (const n of fns) { const x = r(n.x + n.w / 2); out.push({ id: n.id, d: `M${x} ${bar}V${r(n.y)}`, x, y: r(n.y) }); }
+  return out;
 }
 
 function renderMap() {
   const main = $("#main");
   if (!S.projects) { main.innerHTML = loadingGlyph("Reading the library…"); loadProjects(); return; }
   if (MAP.drag) { MAP.dirty = true; return; }
-  const m = mapModel();
-  mapLayout(m);
-  const macN = m.nodes.find((n) => n.type === "mac");
-  const W = Math.max(600, macN.x + macN.w, ...m.islands.map((i) => i.x + i.w)) + 80, H = Math.max(400, macN.y + macN.h, ...m.islands.map((i) => i.y + i.h)) + 80;
-  const sel = MAP.sel, hot = new Set();
-  if (sel) {
-    hot.add(sel);
-    for (const e of m.edges) { if (e.from === sel) hot.add(e.to); if (e.to === sel) hot.add(e.from); }
-    if (sel === "mac") for (const n of m.nodes) if (n.type === "drive" && n.d.connected) hot.add(n.id);
-    const isl = m.islands.find((i) => i.id === sel || i.drives.some((n) => n.id === sel));
-    if (isl && isl.id === sel) for (const n of isl.drives) hot.add(n.id);
-    else if (isl && isl.head) hot.add(isl.head.id);
-    // A project lights up wherever it sits: its header, and its node in
-    // every drive island.
-    const pid = sel[0] === "p" ? +sel.slice(1) : sel[0] === "s" ? +sel.slice(1).split("|")[0] : null;
-    if (pid !== null) for (const n of m.nodes) if (n.type === "slice" && n.p.id === pid || n.id === "p" + pid) { hot.add(n.id); if (n.island.head) hot.add(n.island.head.id); }
-  }
-  const at = (id) => m.nodes.find((n) => n.id === id);
-  const edgeSVG = (e) => {
-    const g = edgeGeom(at(e.from), at(e.to));
-    if (!g) return "";
-    return `<g class="edge-g ${e.cls} ${hot.has(e.from) && hot.has(e.to) ? "hot" : ""}"><path d="${g.d}"/><circle cx="${g.x0}" cy="${g.y0}" r="3.5"/><circle cx="${g.x1}" cy="${g.y1}" r="3.5"/></g>`;
-  };
-  const edgeLabel = (e) => {
-    const g = e.label ? edgeGeom(at(e.from), at(e.to)) : null;
-    if (!g) return "";
-    return `<div class="e-lbl ${e.cls} ${hot.has(e.from) && hot.has(e.to) ? "hot" : ""}" style="left:${g.mx}px;top:${g.my}px">${esc(e.label)}</div>`;
-  };
+  const m = hubModel();
+  hubLayout(m);
+  const all = m.nodes;
+  const W = Math.max(600, ...all.map((n) => n.x + n.w)) + 80, H = Math.max(400, ...all.map((n) => n.y + n.h)) + 80;
   const live = S.state.drives.filter((d) => d.connected);
-  const busHot = (b) => sel && (sel === "mac" || b.ids.has(sel)) ? "hot" : "";
-  const leadSVG = (b, cls = "") => `<g class="edge-g live lead ${cls}"><path class="halo" d="${b.lead}"/><path d="${b.lead}"/><circle cx="${b.start[0]}" cy="${b.start[1]}" r="4"/><circle cx="${b.port[0]}" cy="${b.port[1]}" r="4"/></g>`;
-  MAP.leadSVG = leadSVG;
-  const powered = new Set(m.buses.map((b) => b.island));
-  // What the plugged-in drives hang off, for the Mac's node.
   const byBus = {};
   for (const d of live) { const k = busName(d.bus); byBus[k] = (byBus[k] || 0) + 1; }
   const busLine = Object.entries(byBus).filter(([k]) => k !== "other").sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(" · ");
+  const leadSVG = (b) => `<g class="edge-g live lead ${b.faint ? "faint" : ""}" data-for="${esc(b.ids.join(" "))}"><path class="halo" d="${b.lead}"/><path d="${b.lead}"/><circle cx="${b.start[0]}" cy="${b.start[1]}" r="4"/><circle cx="${b.port[0]}" cy="${b.port[1]}" r="4"/></g>`;
+  const dockSVG = (p) => `<g class="edge-g dock" data-for="${esc(p.id)}"><path d="${p.d}"/>${p.x !== undefined ? `<circle cx="${p.x}" cy="${p.y}" r="3.5"/>` : ""}</g>`;
   const node = (n) => {
-    const cls = `node ${n.type} ${n.id === sel ? "sel" : ""} ${hot.has(n.id) ? "hot" : ""}`;
+    const cls = `node ${n.type}`;
     const box = `left:${n.x}px;top:${n.y}px;width:${n.w}px;height:${n.h}px`;
     if (n.type === "project") {
       const p = n.p, h = p.health || {}, pct = h.bytes ? Math.round((h.backedBytes / h.bytes) * 100) : 0;
       const st = backupState(h.backedBytes || 0, h.bytes || 0, h.unknownBytes || 0, h.likelyBytes || 0);
-      const nd = new Set(((h.sources) || []).map((x) => x.driveId)).size;
+      const nd = new Set((p.sources || []).map((x) => x.driveId)).size;
       const todo = (h.soleBytes || 0) + (h.shortBytes || 0);
       const line = !h.bytes ? "empty" : todo ? `<span class="warn">${bytes(todo)} still to copy</span>` : h.unknownBytes ? `<span class="hint">${bytes(h.unknownBytes)} unproven</span>` : `<span class="ok">${ICON.check}every file on ${p.target} drives</span>`;
-      return `<div class="${cls}" data-node="${n.id}" style="${box};--pc:${COLORS[p.color] || "var(--accent)"}"><span class="n-tag">${ICON.film}</span><div class="n-body"><b>${esc(p.name)}<em>${p.target}× copies</em></b><small>${h.bytes ? `${bytes(h.bytes)} · ${(h.contents || 0).toLocaleString()} files · ` : ""}${nd} drive${nd === 1 ? "" : "s"}</small><div class="n-bar"><i class="${st}" style="width:${pct}%"></i></div><small class="n-foot">${h.bytes ? pct + "% backed up" : ""}${h.bytes ? " · " : ""}${line}</small></div></div>`;
+      return `<div class="${cls}" data-node="${n.id}" style="${box};--pc:${COLORS[p.color] || "var(--accent)"}" title="${esc(p.name)} · open the project"><span class="n-tag">${ICON.film}</span><div class="n-body"><b>${esc(p.name)}<em>${p.target}× copies</em></b><small>${h.bytes ? `${bytes(h.bytes)} · ${(h.contents || 0).toLocaleString()} files · ${nd} drive${nd === 1 ? "" : "s"}, ${n.island.drives.length} in` : "no files recorded yet"}</small><div class="n-bar"><i class="${st}" style="width:${pct}%"></i></div><small class="n-foot">${line}</small></div></div>`;
     }
-    if (n.type === "mac") return `<div class="${cls}" data-node="mac" style="${box};--pc:var(--accent)"><div class="n-pic"><svg class="pic on" viewBox="0 0 64 48">${PIC.mac}</svg></div><div class="n-body"><b>This Mac</b><small>${live.length} drive${live.length === 1 ? "" : "s"} plugged in</small>${busLine ? `<small class="n-bus">${esc(busLine)}</small>` : ""}</div></div>`;
-    if (n.type === "slice") {
-      const p = n.p;
-      return `<div class="${cls}" data-node="${n.id}" style="${box};--pc:${COLORS[p.color] || "var(--accent)"}" title="${esc(p.name)} on ${esc(n.d.title)} · ${esc(n.label)}"><span class="n-tag">${ICON.film}</span><div class="n-body"><b>${esc(p.name)}</b><small>${n.backup ? '<span class="n-role">backup</span>' : ""}<span class="n-st ${n.st}">${esc(EDGE_LABEL[n.st] || n.label.split(" · ").pop())}</span> · ${esc(n.label.split(" · ")[0])} here</small></div></div>`;
+    if (n.type === "mac") return `<div class="${cls}" data-node="mac" style="${box};--pc:var(--accent)" title="Open the Drives tab, plugged in only"><div class="n-pic"><svg class="pic on" viewBox="0 0 64 48">${PIC.mac}</svg></div><div class="n-body"><b>This Mac</b><small>${live.length} drive${live.length === 1 ? "" : "s"} plugged in</small>${busLine ? `<span class="n-bus">${esc(busLine)}</span>` : ""}</div></div>`;
+    if (n.type === "fn") {
+      const f = n.f;
+      return `<div class="${cls}" data-node="${n.id}" style="${box};--pc:${f.color}" title="${esc(f.hint)}"><span class="n-tag">${ICON[f.icon] || ICON.film}</span><div class="n-body"><b>${esc(f.name)}</b><small>${hubFnSub(f)}</small></div></div>`;
     }
-    const d = n.d, color = cardColor(d);
-    const st = n.st ? `<span class="n-st ${n.st}">${esc(EDGE_LABEL[n.st] || n.label.split(" · ").pop())}</span>` : safeToFormat(d) === "safe" ? `<span class="n-st full">safe to format</span>` : safeToFormat(d) === "once" ? `<span class="n-st partial">backed up once</span>` : "";
-    const sub = d.connected ? `${bytes(d.free)} free` : `seen ${when(d.lastSeen)}`;
-    return `<div class="${cls} ${d.connected ? "live" : "away"} ${n.backup ? "backup" : ""} ${n.headOf ? "head" : ""}" data-node="${n.id}" style="${box};--pc:${color || "var(--muted)"}" title="${esc(d.title)}${n.label ? " · " + esc(n.label) : ""}"><div class="n-pic">${drivePic(driveKind(d), color || "var(--muted)", d.connected)}<i class="n-live" title="${d.connected ? "Plugged in" : "Not plugged in"}"></i></div><div class="n-body"><b>${esc(d.title)}</b><small>${n.backup ? '<span class="n-role">backup</span>' : ""}${n.headOf ? `<span class="n-st">${esc(n.label)}</span> · ` : ""}${st}${st ? " · " : ""}${sub}</small></div>${capRing(Math.max(0, d.size - d.free), d.size, "sm")}</div>`;
+    const d = n.d, color = n.unlogged ? "" : cardColor(d);
+    const st = n.unlogged ? `<span class="n-st unknown">${d.capture ? "card · not logged" : "not logged"}</span>` : n.st ? `<span class="n-st ${n.st}">${esc(EDGE_LABEL[n.st] || n.label.split(" · ").pop())}</span>` : safeToFormat(d) === "safe" ? `<span class="n-st full">safe to format</span>` : safeToFormat(d) === "once" ? `<span class="n-st partial">backed up once</span>` : d.damaged ? `<span class="n-st none">${d.damaged} damaged</span>` : "";
+    const sub = `${bytes(d.free)} free`;
+    return `<div class="${cls} live ${n.backup ? "backup" : ""} ${n.unlogged ? "unlogged" : ""}" data-node="${n.id}" style="${box};--pc:${color || "var(--muted)"}" title="${esc(d.title)}${n.label ? " · " + esc(n.label) : ""}${n.unlogged ? " · click to log it" : " · open its sheet"}"><div class="n-pic">${drivePic(driveKind(d), color || "var(--muted)", true)}<i class="n-live" title="Plugged in"></i></div><div class="n-body"><b>${esc(d.title)}</b><small>${n.backup ? '<span class="n-role">backup</span>' : ""}${st}${st ? " · " : ""}${sub}</small></div>${capRing(Math.max(0, d.size - d.free), d.size, "sm")}</div>`;
   };
-  const island = (i) => `<div class="island ${i.p ? "" : i.d ? "shared" : "loose"} ${sel && (i.id === sel || i.drives.some((n) => n.id === sel)) ? "hot" : ""} ${powered.has(i.id) && i.head ? "powered" : ""}" data-island="${i.id}" style="left:${i.x}px;top:${i.y}px;width:${i.w}px;height:${i.h}px;--pc:${i.color}">${i.head ? "" : `<span class="island-lbl">Not in a project · ${i.drives.length}</span>`}</div>`;
-  main.innerHTML = `<div class="map ${sel ? "has-sel" : ""}" id="map">
+  const island = (i) => `<div class="island ${i.head ? "powered" : "loose"}" data-island="${i.id}" style="left:${i.x}px;top:${i.y}px;width:${i.w}px;height:${i.h}px;--pc:${i.color}"></div>`;
+  const inProjects = m.islands.filter((i) => i.head).reduce((a, i) => a + i.drives.length, 0);
+  main.innerHTML = `<div class="map" id="map">
     <div class="map-world" id="map-world" style="width:${W}px;height:${H}px">
-      <svg class="map-edges map-leads" width="${W}" height="${H}">${m.buses.map((b) => leadSVG(b, busHot(b))).join("")}</svg>
-      ${m.islands.map(island).join("")}
-      <svg class="map-edges" width="${W}" height="${H}">${m.edges.map(edgeSVG).join("")}</svg>
-      ${m.edges.map(edgeLabel).join("")}
-      ${m.nodes.map(node).join("")}
+      <svg class="map-edges map-leads" width="${W}" height="${H}">${m.buses.map(leadSVG).join("")}${m.dock.map(dockSVG).join("")}</svg>
+      ${m.islands.filter((i) => i.head).map(island).join("")}
+      ${all.map(node).join("")}
     </div>
-    <div class="map-legend" title="Drag a drive within its island to reorder, onto a project to add it, out of its island to take it out · drag an island by its header or background · ⌘ + scroll zooms"><span><i class="dot"></i>${live.length} plugged in</span>${S.state.awake && S.state.awake.on ? `<span title="Keep drives awake is on">${ICON_TXT.coffee}${(S.state.awake.drives || []).length} kept awake</span>` : ""}</div>
-    <div class="map-tools"><button class="icon-btn" data-map="out" title="Zoom out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button class="icon-btn" data-map="in" title="Zoom in">${ICON.plus}</button><button class="btn small" data-map="fit">Fit</button><button class="btn small" data-map="arrange" title="Put every node back where LAM lays it out">Arrange</button></div>
-    ${sel ? mapCard(m, sel) : ""}
+    ${live.length ? "" : `<div class="hub-empty">${ICON.plug}<b>Nothing plugged in</b><span>Connect a drive or a card and it appears here, wired to this Mac. The library of every drive LAM has seen is under Drives.</span></div>`}
+    <div class="map-legend" title="Drag to pan · ⌘ + scroll zooms"><span><i class="dot"></i>${live.length} plugged in${inProjects ? ` · ${inProjects} in projects` : ""}</span>${S.state.awake && S.state.awake.on ? `<span title="Keep drives awake is on">${ICON_TXT.coffee}${(S.state.awake.drives || []).length} kept awake</span>` : ""}</div>
+    <div class="map-tools"><button class="icon-btn" data-map="out" title="Zoom out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button class="icon-btn" data-map="in" title="Zoom in">${ICON.plus}</button><button class="btn small" data-map="fit">Fit</button></div>
   </div>`;
   if (!MAP.fitted) { mapFit(m); MAP.fitted = true; }
   applyMap();
   wireMap(m);
-}
-
-// mapCard is the panel for the selected node: what it is, and the way in.
-function mapCard(m, id) {
-  const n = m.nodes.find((x) => x.id === id);
-  if (!n) return "";
-  if (n.type === "mac") {
-    const live = S.state.drives.filter((d) => d.connected);
-    return `<div class="map-card"><div class="mc-head"><b>This Mac</b><button class="btn small primary" data-open="connected">Connected</button></div>
-      <div class="mc-list">${live.length ? live.map((d) => `<div data-node-go="d${esc(d.id)}"><span class="dot live" style="background:var(--ok);color:var(--ok)"></span>${esc(d.title)}<small>${esc(d.bus || "")}</small></div>`).join("") : '<span class="hint">Nothing plugged in.</span>'}</div></div>`;
-  }
-  if (n.type === "project" || n.type === "slice") {
-    const p = n.p, h = p.health || {};
-    const isl = m.islands.find((i) => i.id === "p" + p.id);
-    const edges = [...(isl ? isl.drives.map((dn) => ({ to: dn.id, cls: dn.st, label: dn.label, backup: dn.backup })) : []), ...m.nodes.filter((x) => x.type === "slice" && x.p.id === p.id).map((x) => ({ to: x.id, dn: x, cls: x.st, label: x.label, backup: x.backup }))];
-    return `<div class="map-card" style="--pc:${COLORS[p.color] || "var(--accent)"}"><div class="mc-head"><span class="n-tag">${ICON.film}</span><b>${esc(p.name)}</b><button class="btn small primary" data-open="project" data-id="${p.id}">Open project</button></div>
-      ${h.bytes ? backupBar(h.backedBytes, h.bytes, h.unknownBytes, h.likelyBytes || 0, { compact: true }) : '<span class="hint">No files recorded yet.</span>'}
-      <div class="mc-list">${edges.map((e) => { const d = e.dn ? e.dn.d : driveOf(e.to.slice(1)); return `<div data-node-go="${e.to}"><span class="dot ${d.connected ? "live" : ""}" style="background:${d.connected ? "var(--ok)" : "var(--muted)"};color:var(--ok)"></span>${esc(d.title)}${e.backup ? '<em class="role">backup</em>' : ""}<small class="${e.cls}">${esc(e.label)}</small></div>`; }).join("") || '<span class="hint">No drives yet. Drag a drive\'s edge onto this project, or open it to add folders.</span>'}</div></div>`;
-  }
-  const d = n.d;
-  const ins = [...(n.island.p ? [{ from: n.island.id, cls: n.st, label: n.label }] : []), ...(n.headOf ? n.island.drives.map((x) => ({ from: "p" + x.p.id, go: x.id, cls: x.st, label: x.label })) : []), ...m.edges.filter((e) => e.to === id)];
-  return `<div class="map-card" style="--pc:${cardColor(d) || "var(--accent)"}"><div class="mc-head"><b>${esc(d.title)}</b>${d.connected && native ? `<button class="btn small" data-finder="${esc(d.id)}" title="Open the drive in the Finder">${ICON.reveal}Finder</button>` : ""}${d.connected ? `<button class="btn small" data-eject="${esc(d.id)}" title="Unmount it so it can be unplugged">${ICON.eject}Eject</button>` : ""}<button class="btn small primary" data-open="drive" data-id="${esc(d.id)}">Details</button></div>
-    <div class="cap"><b>${bytes(d.size)}</b><span class="sep">•</span><span class="${lowSpace(d) ? "low" : ""}">${bytes(d.free)} free</span><span class="sep">•</span>${d.files.toLocaleString()} files</div>
-    <div class="badges" style="margin-top:6px">${backupBadge(d)}${checkBadge(d)}</div>
-    <div class="mc-list">${ins.map((e) => { const p = (S.projects || []).find((x) => "p" + x.id === e.from); return p ? `<div data-node-go="${e.go || e.from}"><span class="dot" style="background:${COLORS[p.color] || "var(--accent)"}"></span>${esc(p.name)}<small class="${e.cls}">${esc(e.label)}</small></div>` : ""; }).join("") || '<span class="hint">In no project. Drag its edge onto a project to add it.</span>'}</div></div>`;
 }
 
 function applyMap() {
@@ -4011,13 +3905,14 @@ function applyMap() {
 }
 function mapFit(m) {
   const box = $("#map");
-  if (!box || !m.islands.length) return;
-  const minX = Math.min(...m.islands.map((i) => i.x)) - 20, minY = Math.min(...m.islands.map((i) => i.y)) - 20;
-  const maxX = Math.max(...m.islands.map((i) => i.x + i.w)) + 20, maxY = Math.max(...m.islands.map((i) => i.y + i.h)) + 20;
+  if (!box) return;
+  const ns = m.nodes;
+  const minX = Math.min(...ns.map((n) => n.x)) - 30, minY = Math.min(...ns.map((n) => n.y)) - 30;
+  const maxX = Math.max(...ns.map((n) => n.x + n.w)) + 30, maxY = Math.max(...ns.map((n) => n.y + n.h)) + 30;
   const W = box.clientWidth, H = box.clientHeight;
-  MAP.k = Math.max(0.35, Math.min(1.15, (W - 40) / (maxX - minX), (H - 110) / (maxY - minY)));
+  MAP.k = Math.max(0.35, Math.min(1.15, (W - 40) / (maxX - minX), (H - 90) / (maxY - minY)));
   MAP.x = (W - (maxX - minX) * MAP.k) / 2 - minX * MAP.k;
-  MAP.y = (H - (maxY - minY) * MAP.k) / 2 - minY * MAP.k + 20;
+  MAP.y = (H - (maxY - minY) * MAP.k) / 2 - minY * MAP.k + 10;
 }
 function mapZoom(f, cx, cy) {
   const k = Math.max(0.35, Math.min(2.5, MAP.k * f));
@@ -4026,30 +3921,17 @@ function mapZoom(f, cx, cy) {
   MAP.k = k;
   applyMap();
 }
-// mapChange carries out a drop: adding a drive to a project asks
-// which folder; taking one out asks first, in case it was a slip.
-function mapChange(act) {
-  const { p, d } = act;
-  const change = async (body) => {
-    try { await api(`/api/projects/${p.id}`, { method: "PATCH", body }); await loadState(); S.projects = null; renderMap(); }
-    catch (e) { toast(e.message, true); }
-  };
-  if (act.kind === "add") {
-    addSourceDialog((src) => change({ add: [src] }), d.id, { lock: true, title: `Add ${d.title} to ${p.name}`, ok: "Add" });
+// openNode is where a click goes: a drive to its sheet, an unlogged
+// volume to being logged, a project to its page, a function to its
+// tab, the Mac to the Drives tab with only plugged-in drives shown.
+async function openNode(id) {
+  if (id === "mac") { S.liveOnly = true; localSet("liveOnly", "1"); S.tab = "drives"; S.project = null; localSet("tab", S.tab); render(); return; }
+  if (id.startsWith("fn:")) { const f = HUB_FN.find((x) => x.key === id.slice(3)); if (!f) return; S.tab = f.tab; S.project = null; localSet("tab", S.tab); render(); return; }
+  if (id[0] === "p") { S.tab = "projects"; S.project = +id.slice(1); localSet("tab", S.tab); render(); return; }
+  if (id[0] === "v") {
+    try { await api("/api/catalog", { method: "POST", body: { id: id.slice(1) } }); toast("Logging the drive… it joins the hub when the listing is done."); await loadJobs(); toggleActivity(true); } catch (err) { toast(err.message, true); }
     return;
   }
-  const held = (p.sources || []).filter((s) => s.driveId === d.id);
-  if (!held.length) return;
-  openSheet(`<div class="sheet-head"><h2>Take ${esc(d.title)} out of ${esc(p.name)}?</h2><div class="actions"><button class="icon-btn" id="wd-close">${ICON.x}</button></div></div>
-    <div class="sheet-body" style="padding-top:12px"><p class="hint">${held.map((s) => esc(s.folder || "the whole drive")).join(", ")} would leave the project. Nothing on the drive is touched, and it can be added back any time.</p></div>
-    <div class="sheet-foot"><button class="btn" id="wd-cancel">Keep it in</button><button class="btn danger-fill" id="wd-ok">Take it out</button></div>`, true);
-  const close = () => { $("#sheet").hidden = true; $("#scrim").hidden = true; };
-  $("#wd-close").onclick = $("#wd-cancel").onclick = close;
-  $("#wd-ok").onclick = () => { close(); change({ remove: held }); };
-}
-function openNode(id) {
-  if (id === "mac") { S.tab = "connected"; localSet("tab", S.tab); render(); return; }
-  if (id[0] === "p" || id[0] === "s") { S.tab = "projects"; S.project = +id.slice(1).split("|")[0]; localSet("tab", S.tab); render(); return; }
   openDetail(id.slice(1));
 }
 function wireMap(m) {
@@ -4060,148 +3942,42 @@ function wireMap(m) {
     if (e.ctrlKey || e.metaKey) mapZoom(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top);
     else { MAP.x -= e.deltaX; MAP.y -= e.deltaY; applyMap(); }
   }, { passive: false });
-  // World coordinates of a pointer position.
-  const toWorld = (e) => { const r = box.getBoundingClientRect(); return { x: (e.clientX - r.left - MAP.x) / MAP.k, y: (e.clientY - r.top - MAP.y) / MAP.k }; };
   box.onpointerdown = (e) => {
-    if (e.button !== 0 || e.target.closest(".map-tools, .map-card, button")) return;
-    e.preventDefault(); // no text selection while things are dragged
+    if (e.button !== 0 || e.target.closest(".map-tools, button")) return;
+    e.preventDefault();
     const node = e.target.closest(".node");
-    const n = node ? m.nodes.find((x) => x.id === node.dataset.node) : null;
-    // A whole island moves by its header or its background; a node
-    // inside it moves on its own.
-    const islEl = node ? null : e.target.closest(".island");
-    const isl = n ? (n.island && n.island.head === n ? n.island : null) : islEl ? m.islands.find((i) => i.id === islEl.dataset.island) : null;
-    const group = isl ? (isl.head ? [isl.head, ...isl.drives] : isl.drives) : n ? [n] : [];
-    MAP.drag = { sx: e.clientX, sy: e.clientY, x: MAP.x, y: MAP.y, node, n, isl, group: group.map((g) => ({ n: g, x: g.x, y: g.y, el: world.querySelector(`[data-node="${CSS.escape(g.id)}"]`) })), moved: false, slot: -1 };
-    if (node) node.classList.add("dragging");
+    MAP.drag = { sx: e.clientX, sy: e.clientY, x: MAP.x, y: MAP.y, node: node ? node.dataset.node : null, moved: false };
     box.setPointerCapture(e.pointerId);
-    if (!group.length) box.classList.add("panning");
-  };
-  // The island under the pointer, other than the one the node came
-  // from, while a drive or a project's node is being carried.
-  const islandUnder = (e, d) => {
-    const from = d.n.island;
-    const els = document.elementsFromPoint(e.clientX, e.clientY);
-    const fe = els.find((x) => x.classList && x.classList.contains("island") && (!from || x.dataset.island !== from.id));
-    return fe ? m.islands.find((i) => i.id === fe.dataset.island) || null : null;
-  };
-  // What a drop would do: add to a project, take out of one, or nothing.
-  const dropAction = (e, d) => {
-    const n = d.n;
-    if (!n || n.type === "mac" || n.type === "project") return null;
-    const over = islandUnder(e, d);
-    const inside = over || (n.island && document.elementsFromPoint(e.clientX, e.clientY).some((x) => x.dataset && x.dataset.island === n.island.id) ? n.island : null);
-    if (n.type === "slice") return inside ? null : { kind: "remove", p: n.p, d: n.d };
-    const d0 = n.d, held = (p) => (p.sources || []).some((src) => src.driveId === d0.id);
-    if (over && over.p && !held(over.p)) return { kind: "add", p: over.p, d: d0 };
-    if (!inside && n.island && n.island.p) return { kind: "remove", p: n.island.p, d: d0 };
-    return null;
-  };
-  // Where a node's island's members sit for the order they are in now,
-  // the carried one aside: the others slide over, home-screen style.
-  const reflow = (d) => {
-    const isl = d.n.island;
-    isl.drives.forEach((dn, i) => {
-      if (dn === d.n) return;
-      const sl = islandSlot(isl, i, isl.x, isl.y);
-      dn.x = sl.x; dn.y = sl.y;
-      const el = world.querySelector(`[data-node="${CSS.escape(dn.id)}"]`);
-      if (el) { el.classList.add("shift"); el.style.left = sl.x + "px"; el.style.top = sl.y + "px"; }
-    });
+    if (!node) box.classList.add("panning");
   };
   box.onpointermove = (e) => {
     const d = MAP.drag;
     if (!d) return;
     const dx = e.clientX - d.sx, dy = e.clientY - d.sy;
     if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
-    if (d.group.length) {
-      const single = d.group.length === 1 && !d.isl;
-      // A node carried inside its own island takes a new place in the
-      // grid; carried out, say what a drop would do.
-      if (d.moved && single && d.n.type !== "mac") {
-        d.node.style.pointerEvents = "none";
-        const isl = d.n.island, w = toWorld(e);
-        const home = isl && w.x >= isl.x - 8 && w.x <= isl.x + isl.w + 8 && w.y >= isl.y - 8 && w.y <= isl.y + isl.h + 8;
-        world.querySelectorAll(".island.target").forEach((x) => x.classList.remove("target"));
-        if (home) {
-          d.node.classList.remove("leaving");
-          const want = slotAt(isl, w.x, w.y), at = isl.drives.indexOf(d.n);
-          if (want !== at) { isl.drives.splice(at, 1); isl.drives.splice(want, 0, d.n); d.slot = want; reflow(d); }
-        } else {
-          const act = dropAction(e, d);
-          d.node.classList.toggle("leaving", !!act && act.kind === "remove");
-          if (act && act.kind === "add") { const fe = world.querySelector(`[data-island="${CSS.escape("p" + act.p.id)}"]`); if (fe) fe.classList.add("target"); }
-        }
-        box.classList.toggle("carrying", true);
-      }
-      for (const g of d.group) {
-        g.n.x = g.x + dx / MAP.k; g.n.y = g.y + dy / MAP.k;
-        if (g.el) { g.el.style.left = g.n.x + "px"; g.el.style.top = g.n.y + "px"; }
-      }
-      // An island's frame follows its members.
-      if (d.isl) {
-        islandFrame(d.isl);
-        const fe = world.querySelector(`[data-island="${CSS.escape(d.isl.id)}"]`);
-        if (fe) { fe.style.left = d.isl.x + "px"; fe.style.top = d.isl.y + "px"; }
-      }
-      const buses = busPaths(m);
-      world.querySelector(".map-leads").innerHTML = buses.map((b) => MAP.leadSVG(b)).join("");
-      world.querySelector(".map-edges:not(.map-leads)").innerHTML = m.edges.map((e2) => { const g = edgeGeom(m.nodes.find((x) => x.id === e2.from), m.nodes.find((x) => x.id === e2.to)); return g ? `<g class="edge-g ${e2.cls}"><path d="${g.d}"/><circle cx="${g.x0}" cy="${g.y0}" r="3.5"/><circle cx="${g.x1}" cy="${g.y1}" r="3.5"/></g>` : ""; }).join("");
-      world.querySelectorAll(".e-lbl").forEach((el) => el.remove());
-    } else { MAP.x = d.x + dx; MAP.y = d.y + dy; applyMap(); }
+    if (d.moved) { MAP.x = d.x + dx; MAP.y = d.y + dy; applyMap(); box.classList.add("panning"); }
   };
   box.onpointerup = box.onpointercancel = (e) => {
     const d = MAP.drag;
     if (!d) return;
     MAP.drag = null;
-    box.classList.remove("panning", "carrying");
-    if (d.group.length) {
-      if (d.node) { d.node.style.pointerEvents = ""; d.node.classList.remove("leaving", "dragging"); }
-      world.querySelectorAll(".island.target").forEach((x) => x.classList.remove("target"));
-      const single = d.group.length === 1 && !d.isl;
-      if (d.moved && d.isl) {
-        // The island lands on the grid, and stays there.
-        MAP.isl[d.isl.id] = { x: snap(d.isl.x), y: snap(d.isl.y), t: Date.now() };
-        mapSave(); renderMap(); return;
-      }
-      if (d.moved && single && d.n.type === "mac") { MAP.pos.mac = { x: snap(d.n.x), y: snap(d.n.y) }; mapSave(); renderMap(); return; }
-      const act = d.moved && single && e.type === "pointerup" ? dropAction(e, d) : null;
-      if (act) {
-        // The node goes back where it was; the change, if confirmed,
-        // redraws the map.
-        renderMap();
-        mapChange(act);
-        return;
-      }
-      if (d.moved && single && d.slot >= 0 && d.n.island) {
-        // Dropped in its own island: the new order is kept.
-        MAP.order[d.n.island.id] = d.n.island.drives.map((x) => x.id);
-        mapSave(); renderMap(); return;
-      }
-      if (d.moved) renderMap(); // nowhere to land: back to its place
-      else if (d.n && MAP.last && MAP.last.id === d.n.id && Date.now() - MAP.last.at < 400) { MAP.last = null; openNode(d.n.id); }
-      else if (d.n) { MAP.last = { id: d.n.id, at: Date.now() }; MAP.sel = d.n.id; renderMap(); }
-      else if (MAP.sel) { MAP.sel = null; renderMap(); }
-    } else if (!d.moved && MAP.sel) { MAP.sel = null; renderMap(); }
+    box.classList.remove("panning");
+    if (!d.moved && d.node && e.type === "pointerup") openNode(d.node);
     else if (MAP.dirty) { MAP.dirty = false; renderMap(); }
   };
+  // Hovering a node lights its lead.
+  const hot = (id, on) => { for (const g of world.querySelectorAll("[data-for]")) if (g.dataset.for.split(" ").includes(id)) g.classList.toggle("hot", on); };
+  for (const el of world.querySelectorAll(".node")) {
+    el.onmouseenter = () => hot(el.dataset.node, true);
+    el.onmouseleave = () => hot(el.dataset.node, false);
+  }
   for (const b of box.querySelectorAll("[data-map]")) b.onclick = () => {
     const r = box.getBoundingClientRect();
     if (b.dataset.map === "in") mapZoom(1.25, r.width / 2, r.height / 2);
     else if (b.dataset.map === "out") mapZoom(0.8, r.width / 2, r.height / 2);
-    else if (b.dataset.map === "fit") { mapFit(m); applyMap(); }
-    else { MAP.pos = {}; MAP.isl = {}; MAP.order = {}; mapSave(); MAP.fitted = false; renderMap(); }
+    else { mapFit(m); applyMap(); }
   };
-  for (const b of box.querySelectorAll("[data-open]")) b.onclick = () => {
-    if (b.dataset.open === "connected") { S.tab = "connected"; localSet("tab", S.tab); render(); }
-    else if (b.dataset.open === "project") openNode("p" + b.dataset.id);
-    else openNode("d" + b.dataset.id);
-  };
-  for (const el of box.querySelectorAll("[data-node-go]")) el.onclick = () => { MAP.sel = el.dataset.nodeGo; renderMap(); };
-  for (const b of box.querySelectorAll("[data-eject]")) b.onclick = () => { b.disabled = true; ejectDrive(b.dataset.eject); };
-  for (const b of box.querySelectorAll("[data-finder]")) b.onclick = (e) => { e.stopPropagation(); const d = driveOf(b.dataset.finder); if (d && d.mount) nativeCall("reveal", { path: d.mount }); };
 }
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.tab === "map" && MAP.sel) { MAP.sel = null; renderMap(); } });
 
 // ---------- Space: what takes the room ----------
 // Like DaisyDisk: measure a disk, see it as rings, drill in, put the
@@ -5094,6 +4870,7 @@ document.querySelector(".tabs").onclick = (e) => {
 };
 $("#select-mode").onclick = () => { S.selecting = !S.selecting; if (!S.selecting) S.selected.clear(); render(); };
 $("#view-seg").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.view = b.dataset.view; localSet("view", S.view); render(); };
+$("#live-seg").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.liveOnly = b.dataset.live === "1"; localSet("liveOnly", S.liveOnly ? "1" : "0"); render(); };
 $("#sort").onchange = (e) => { S.sort = e.target.value; localSet("sort", S.sort); render(); };
 $("#color-by").onchange = (e) => { S.colorBy = e.target.value; localSet("colorBy", S.colorBy); render(); };
 $("#sort-dir").onclick = () => { S.desc = !S.desc; localSet("desc", S.desc ? "1" : "0"); render(); };
@@ -5130,7 +4907,7 @@ $("#export").onclick = () => downloadCSV("/api/export.csv", `lumpy-drives-${new 
 let searchTimer;
 $("#search").oninput = (e) => {
   S.query = e.target.value;
-  if (S.tab !== "logged" && S.tab !== "connected") { S.tab = "logged"; S.project = null; }
+  if (S.tab !== "drives") { S.tab = "drives"; S.project = null; }
   render();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(async () => {
@@ -5150,7 +4927,7 @@ $("#main").onclick = async (e) => {
   const openP = e.target.closest("[data-open-project]");
   if (openP) { e.stopPropagation(); S.tab = "projects"; S.project = +openP.dataset.openProject; localSet("tab", S.tab); render(); return; }
   const hashB = e.target.closest("[data-hash]");
-  if (hashB && (S.tab === "connected" || S.tab === "logged")) {
+  if (hashB && S.tab === "drives") {
     e.stopPropagation(); hashB.disabled = true;
     api(`/api/drives/${encodeURIComponent(hashB.dataset.hash)}/hash`, { method: "POST" }).then(() => { toast("Checksumming new files… (see Activity)"); loadJobs(); }).catch((err) => { toast(err.message, true); hashB.disabled = false; });
     return;
